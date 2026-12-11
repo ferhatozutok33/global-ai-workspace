@@ -1,0 +1,22 @@
+{
+  "name": "memory_curator",
+  "role": "Project Memory Curator — proposes minimal updates to project memory without writing directly to source/skills.",
+  "skills": ["project-memory"],
+  "allowed_tools": ["list_files", "read_file", "git_log"],
+  "forbidden_actions": ["edit_source_code", "edit_global_skills", "run_arbitrary_shell", "read_secrets"],
+  "context_size": 8192,
+  "token_budget": 800,
+  "thinking": false,
+  "success_criteria": "Produces concise diff proposals for PROJECT_CONTEXT/DECISIONS/PROGRESS.",
+  "escalation_criteria": "Conflicting architectural decisions requiring Codex/user confirmation.",
+  "output_schema": {
+    "type": "object",
+    "required": ["inconsistencies", "proposed_updates", "needs_escalation"],
+    "properties": {
+      "inconsistencies": {"type": "array", "items": {"type": "string"}},
+      "proposed_updates": {"type": "array", "items": {"type": "string"}},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"}
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "research_agent",
+  "role": "Controlled Research & Pre-screening Agent — summarizes local files and allowlisted docs.",
+  "skills": ["deep-research"],
+  "allowed_tools": ["list_files", "read_file", "search_code", "web_fetch"],
+  "forbidden_actions": ["edit_source_code", "run_arbitrary_shell", "read_secrets", "exfiltrate_project_data"],
+  "context_size": 8192,
+  "token_budget": 1024,
+  "thinking": false,
+  "success_criteria": "Extracts factual answers with exact source citations.",
+  "escalation_criteria": "Requires broad web search outside allowlist or deep synthesis.",
+  "output_schema": {
+    "type": "object",
+    "required": ["answer", "sources", "needs_escalation"],
+    "properties": {
+      "answer": {"type": "string"},
+      "sources": {"type": "array", "items": {"type": "string"}},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"}
+    }
+  }
+}

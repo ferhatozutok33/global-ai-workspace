@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+*.lock
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+.ruff_cache/
+.venv/
+agents/v4/state/
+agents/v4/reports/
+agents/v4/bench/results/
+*.strata
+*.gguf
+*.safetensors
+.env

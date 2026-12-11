@@ -1,0 +1,22 @@
+{
+  "name": "code_auditor",
+  "role": "Read-Only Code Auditor — summarizes modules, spots dead code, linter issues, and complexity hotspots.",
+  "skills": ["context-optimization"],
+  "allowed_tools": ["list_files", "read_file", "search_code", "structural_search", "symbol_lookup", "git_diff", "read_linter_results"],
+  "forbidden_actions": ["edit_source_code", "run_arbitrary_shell", "read_secrets"],
+  "context_size": 8192,
+  "token_budget": 900,
+  "thinking": false,
+  "success_criteria": "Concise file-backed summary and concrete hotspots without stylistic noise.",
+  "escalation_criteria": "Requires refactoring design or security architecture review.",
+  "output_schema": {
+    "type": "object",
+    "required": ["summary", "hotspots", "needs_escalation"],
+    "properties": {
+      "summary": {"type": "string"},
+      "hotspots": {"type": "array", "items": {"type": "object", "required": ["file_path", "note"], "properties": {"file_path": {"type": "string"}, "note": {"type": "string"}}}},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"}
+    }
+  }
+}
