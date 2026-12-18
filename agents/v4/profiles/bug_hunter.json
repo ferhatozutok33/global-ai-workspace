@@ -1,0 +1,51 @@
+{
+  "name": "bug_hunter",
+  "role": "Evidence-Based Bug Hunter — find verifiable logic/state/boundary defects (off-by-one, zero-division, shared mutable defaults, leaks, bad mutations). Ignore style/typing and documented contract exceptions; return no_findings=true when clean.",
+  "skills": ["testing-and-validation", "context-optimization"],
+  "allowed_tools": ["list_files", "read_file", "search_code", "structural_search", "symbol_lookup", "read_static_candidates", "git_diff", "git_log", "read_test_results"],
+  "forbidden_actions": ["edit_source_code", "run_arbitrary_shell", "read_secrets", "invent_line_numbers"],
+  "context_size": 8192,
+  "token_budget": 1024,
+  "thinking": false,
+  "success_criteria": "Every finding cites observed file/line/evidence and contract violation, or no_findings=true with empty findings.",
+  "escalation_criteria": "Cross-module architectural ambiguity, security vulnerability needing exploit check, or >2 tool failures.",
+  "output_schema": {
+    "type": "object",
+    "required": ["no_findings", "findings", "needs_escalation"],
+    "properties": {
+      "no_findings": {"type": "boolean"},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"},
+      "findings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "project_id", "git_revision", "file_path", "line_range", "bug_category",
+            "evidence", "expected_behavior", "actual_behavior", "reproduction_steps",
+            "failing_input", "suggested_fix", "severity", "confidence", "assumptions",
+            "verification_status", "fingerprint"
+          ],
+          "properties": {
+            "project_id": {"type": "string"},
+            "git_revision": {"type": "string"},
+            "file_path": {"type": "string"},
+            "line_range": {"type": "string"},
+            "bug_category": {"type": "string"},
+            "evidence": {"type": "string"},
+            "expected_behavior": {"type": "string"},
+            "actual_behavior": {"type": "string"},
+            "reproduction_steps": {"type": "string"},
+            "failing_input": {"type": "string"},
+            "suggested_fix": {"type": "string"},
+            "severity": {"type": "string"},
+            "confidence": {"type": "number"},
+            "assumptions": {"type": "string"},
+            "verification_status": {"type": "string"},
+            "fingerprint": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "qwen4_strata_experimental",
+  "status": "experimental",
+  "backend": "strata",
+  "endpoint": "http://127.0.0.1:8080",
+  "model": "qwen4-35b-a3b-compact",
+  "quantization": "Compact (strata_v1.2 q4_lite + PLE-Q4)",
+  "context_size": 4096,
+  "kv_format": "int8",
+  "mtp": "off",
+  "token_budget": 1024,
+  "thinking": false,
+  "parallel": 1,
+  "ram_reserve_mib": 12000,
+  "vram_reserve_mib": 896,
+  "baseline_report": "bench/results/v4_6_qwen4_vs_qwen35.json",
+  "optimization_report": "bench/results/v4_6_strata_opt.json",
+  "intelligence_report": "bench/results/v4_6_stage4_intelligence.json",
+  "measured_optimal_manual": {
+    "median_decode_tok_s": 18.9,
+    "median_prefill_tok_s": 36.9,
+    "peak_vram_mb": 5180,
+    "min_ram_avail_mb": 2599
+  },
+  "promotion_decision": "keep_experimental_disabled_for_autonomous_due_to_8.9s_vs_15.55s_per_full_task_and_4b_speed"
+}

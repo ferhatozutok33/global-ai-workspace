@@ -1,0 +1,92 @@
+{
+  "version": "4.2.0",
+  "provider": {
+    "type": "ollama",
+    "endpoint": "http://localhost:11434",
+    "model": "qwen3.5:4b-q4_K_M",
+    "default_context": 8192,
+    "large_context": 16384,
+    "keep_alive": "5m",
+    "seed": 42,
+    "temperature": 0.05,
+    "thinking_simple": false,
+    "max_concurrent": 1,
+    "output_token_budget": 1024,
+    "timeout_sec": 90,
+    "max_task_duration_sec": 900,
+    "max_retries": 1,
+    "max_tool_steps": 6,
+    "context_overflow_ratio": 0.9,
+    "unload_on_finish": false,
+    "unload_on_autonomous_pause": true
+  },
+  "experimental_backends": {
+    "strata": {
+      "type": "strata",
+      "endpoint": "http://127.0.0.1:8080",
+      "model": "qwen4-35b-a3b-compact",
+      "default_context": 4096,
+      "large_context": 8192,
+      "temperature": 0.7,
+      "thinking_simple": false,
+      "max_concurrent": 1,
+      "output_token_budget": 1024,
+      "timeout_sec": 180,
+      "max_task_duration_sec": 900,
+      "max_retries": 1,
+      "max_tool_steps": 6,
+      "context_overflow_ratio": 0.9,
+      "unload_on_finish": false,
+      "unload_on_autonomous_pause": false,
+      "enabled": false,
+      "status": "experimental"
+    }
+  },
+  "resources": {
+    "require_ac_power_for_autonomous": true,
+    "min_free_ram_mb": 1024,
+    "autonomous_min_free_ram_mb": 2048,
+    "mid_run_pause_ram_mb": 1536,
+    "min_free_vram_mb": 3800,
+    "max_gpu_temp_c": 80,
+    "resume_gpu_temp_c": 75,
+    "max_external_gpu_vram_mb": 1200,
+    "blocked_processes": [
+      "eurotrucks2",
+      "amtrucks",
+      "acs",
+      "AssettoCorsa",
+      "AC2-Win64-Shipping",
+      "UnrealEditor",
+      "Unity",
+      "blender",
+      "Fusion360"
+    ]
+  },
+  "scheduler": {
+    "autonomous_enabled": true,
+    "idle_threshold_sec": 600,
+    "scheduler_interval_min": 60,
+    "max_task_duration_sec": 900,
+    "max_tasks_per_run": 3,
+    "allow_unattended_cloud_calls": false
+  },
+  "routing": {
+    "default_supervisor": "codex",
+    "strict_codex_quota_preservation": true,
+    "allow_background_codex_calls": false,
+    "auto_fallback_to_codex": false
+  },
+  "security": {
+    "read_only_projects": true,
+    "allow_arbitrary_shell": false,
+    "web_fetch_max_bytes": 32768,
+    "allowed_web_domains": [
+      "docs.python.org",
+      "docs.scipy.org",
+      "www.mathworks.com",
+      "github.com",
+      "raw.githubusercontent.com"
+    ]
+  }
+}

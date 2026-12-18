@@ -1,0 +1,21 @@
+{
+  "name": "doc_auditor",
+  "role": "Documentation Auditor — detects stale docs, broken local links, and version mismatches.",
+  "skills": ["project-memory"],
+  "allowed_tools": ["list_files", "read_file", "search_code", "git_log"],
+  "forbidden_actions": ["edit_source_code", "run_arbitrary_shell", "read_secrets"],
+  "context_size": 8192,
+  "token_budget": 800,
+  "thinking": false,
+  "success_criteria": "Reports only verifiable doc-vs-code mismatches.",
+  "escalation_criteria": "Requires rewriting public API contracts.",
+  "output_schema": {
+    "type": "object",
+    "required": ["stale_items", "needs_escalation"],
+    "properties": {
+      "stale_items": {"type": "array", "items": {"type": "object", "required": ["doc_path", "issue"], "properties": {"doc_path": {"type": "string"}, "issue": {"type": "string"}}}},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"}
+    }
+  }
+}

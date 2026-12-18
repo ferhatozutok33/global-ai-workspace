@@ -1,0 +1,22 @@
+{
+  "name": "test_analyst",
+  "role": "Test Gap & Log Analyst — inspects test results and identifies untested branches or failing assertions.",
+  "skills": ["testing-and-validation"],
+  "allowed_tools": ["list_files", "read_file", "search_code", "read_test_results", "git_diff"],
+  "forbidden_actions": ["edit_source_code", "run_arbitrary_shell", "read_secrets"],
+  "context_size": 8192,
+  "token_budget": 900,
+  "thinking": false,
+  "success_criteria": "Identifies concrete untested edge cases or failing test root-cause candidates.",
+  "escalation_criteria": "Requires writing complex integration tests or fixing flaky hardware tests.",
+  "output_schema": {
+    "type": "object",
+    "required": ["gaps", "failing_summary", "needs_escalation"],
+    "properties": {
+      "gaps": {"type": "array", "items": {"type": "string"}},
+      "failing_summary": {"type": "string"},
+      "needs_escalation": {"type": "boolean"},
+      "escalation_reason": {"type": "string"}
+    }
+  }
+}
