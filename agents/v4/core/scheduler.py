@@ -2,20 +2,38 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from .kanban import KanbanStore, compute_fingerprint
 from .resources import ResourceBusyError, _pid_alive, check_resources, get_lock_owner, unload_ollama_model
-from .reviewer import SupervisorReviewer
+from .reviewer import SupervisorReviewer, is_profile_read_only, max_severity_tier
 from .sandbox import SKIP_DIRS, git_short_head
 from .static_scan import scan_python_candidates
 from .telemetry import TelemetryStore
 from .tools import ToolDispatcher
 from .worker import run_worker_task
+
+
+def check_ollama_available(endpoint: str, timeout_sec: float = 2.0) -> tuple[bool, str]:
+    """Low-cost pre-flight probe to verify Ollama daemon reachability before claiming tasks."""
+    url = f"{endpoint.rstrip('/')}/api/tags"
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(url, method="GET")
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status = getattr(resp, "status", 200)
+            if status != 200:
+                return False, f"ollama_unavailable:http_{status}"
+            return True, "ok"
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
+        return False, f"ollama_unavailable:{type(exc).__name__}"
 
 
 def _git_head(root: Path) -> str:
@@ -115,7 +133,8 @@ def run_autonomous_cycle(
     summary_path = v4_root / "state" / "last_autonomous_run.json"
 
     lock_owner = get_lock_owner()
-    kanban.recover_orphaned_running(_pid_alive, lock_owner=lock_owner)
+    max_run_age_sec = float(cfg.get("scheduler", {}).get("max_task_duration_sec", 900))
+    kanban.recover_orphaned_running(_pid_alive, lock_owner=lock_owner, max_run_age_sec=max_run_age_sec)
     if lock_owner is not None:
         out = {"ts": time.time(), "status": "PAUSED", "reasons": ["inference_lock_busy"], "executed": []}
         summary_path.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -133,6 +152,13 @@ def run_autonomous_cycle(
         out = {"ts": time.time(), "status": "IDLE_NO_WORK", "reasons": ["no_pending_tasks_model_not_loaded"], "executed": []}
         summary_path.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
         return out
+
+    if cfg.get("provider", {}).get("type", "ollama") == "ollama":
+        ok_ollama, ollama_reason = check_ollama_available(cfg["provider"]["endpoint"])
+        if not ok_ollama:
+            out = {"ts": time.time(), "status": "PAUSED", "reasons": [ollama_reason], "executed": []}
+            summary_path.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+            return out
 
     proj_map = {p["id"]: p for p in projects_cfg.get("projects", []) if p.get("enabled", False)}
     max_tasks = int(cfg.get("scheduler", {}).get("max_tasks_per_run", 3))
@@ -183,8 +209,35 @@ def run_autonomous_cycle(
         claimed = kanban.claim_task(task["id"], owner_pid=os.getpid(), owner_tag="autonomous_scheduler")
         if not claimed:
             continue
+        dispatch_id = claimed["dispatch_id"]
 
         try:
+            lp = v4_root / "state" / "qwen_learning.jsonl"
+            if not lp.exists():
+                lp = Path.home() / ".agents" / "v4" / "state" / "qwen_learning.jsonl"
+            # Finding #10: Build trusted task-level floor; task["design_review_context"] can ONLY raise severity or attach attestation.
+            profile_write_capable = not is_profile_read_only(prof)
+            base_dr = {
+                "task_category": str(task.get("profile", "read_only_audit")),
+                "complexity": str(task.get("complexity", "medium")),
+                "risk_level": str(task.get("risk_level", "medium" if profile_write_capable else "low")),
+                "requires_write": bool(task.get("requires_write", profile_write_capable)),
+                "architectural_change": bool(task.get("architectural_change", False)),
+            }
+            supplied = task.get("design_review_context")
+            if isinstance(supplied, dict):
+                dr_ctx = dict(supplied)
+                dr_ctx["complexity"] = max_severity_tier(base_dr["complexity"], str(dr_ctx.get("complexity", "low")))
+                dr_ctx["risk_level"] = max_severity_tier(base_dr["risk_level"], str(dr_ctx.get("risk_level", "low")))
+                dr_ctx["requires_write"] = bool(base_dr["requires_write"] or dr_ctx.get("requires_write", False))
+                dr_ctx["architectural_change"] = bool(base_dr["architectural_change"] or dr_ctx.get("architectural_change", False))
+            else:
+                dr_ctx = base_dr
+            prof_name = str(task.get("profile") or "")
+            auto_mem_query = task.get("memory_query")
+            if not auto_mem_query and prof_name in {"memory_curator", "doc_auditor", "research_agent"}:
+                auto_mem_query = str(task.get("title") or "").strip()[:120] or None
+            task_ctx_files = task.get("context_files") if isinstance(task.get("context_files"), list) else None
             res = run_worker_task(
                 cfg=cfg,
                 profile=prof,
@@ -193,52 +246,121 @@ def run_autonomous_cycle(
                 task_prompt=prompt_to_run,
                 autonomous=True,
                 ignore_idle=ignore_idle,
+                context_files=task_ctx_files,
+                memory_query=auto_mem_query,
+                enable_learning_hints=bool(cfg.get("worker", {}).get("enable_learning_hints", False)),
+                learning_path=lp,
+                design_review_context=dr_ctx,
+                trusted_project_id=str(task.get("project_id") or Path(proj["root_path"]).name).strip(),
             )
         except ResourceBusyError:
-            kanban.release_claim(task["id"], "Pending", review_note="deferred_inference_lock_busy")
-            executed.append({"task_id": task["id"], "profile": task["profile"], "state": "Pending", "reason": "inference_lock_busy"})
+            receipt = kanban.complete_dispatch(
+                task["id"], dispatch_id, "Pending", outcome="deferred", review_note="deferred_inference_lock_busy"
+            )
+            executed.append({
+                "task_id": task["id"],
+                "dispatch_id": dispatch_id,
+                "profile": task["profile"],
+                "state": receipt["task"]["state"],
+                "dispatch_status": receipt["status"],
+                "reason": "inference_lock_busy",
+            })
             break
         except Exception as exc:
-            kanban.release_claim(task["id"], "Pending", review_note=f"recovered_worker_error:{type(exc).__name__}")
-            executed.append({"task_id": task["id"], "profile": task["profile"], "state": "Pending", "reason": f"worker_error:{type(exc).__name__}"})
+            receipt = kanban.complete_dispatch(
+                task["id"],
+                dispatch_id,
+                "Pending",
+                outcome="deferred",
+                review_note=f"recovered_worker_error:{type(exc).__name__}",
+            )
+            executed.append({
+                "task_id": task["id"],
+                "dispatch_id": dispatch_id,
+                "profile": task["profile"],
+                "state": receipt["task"]["state"],
+                "dispatch_status": receipt["status"],
+                "reason": f"worker_error:{type(exc).__name__}",
+            })
             break
 
-        reviewer.record_execution(res)
-        met = res.get("metrics", {})
-        TelemetryStore(v4_root / "state" / "telemetry.jsonl").record({
-            "task_id": task["id"],
-            "project_id": task["project_id"],
-            "task_category": task["profile"],
-            "complexity": "medium",
-            "risk_level": "low",
-            "supervisor": "autonomous_scheduler",
-            "selected_worker": cfg["provider"]["model"],
-            "execution_pattern": "CASCADE" if res.get("escalate") else "SINGLE",
-            "reasoning_effort": prof.get("thinking", False),
-            "routing_reason": "autonomous_read_only_cycle",
-            "escalated": bool(res.get("escalate")),
-            "escalation_reason": res.get("escalation_reason", ""),
-            "context_tokens": met.get("prompt_tokens"),
-            "output_tokens": met.get("output_tokens"),
-            "elapsed_sec": met.get("latency_sec"),
-            "load_sec": met.get("load_sec"),
-            "tool_calling_ok": met.get("tool_calls_ok", 0) > 0 if met.get("tool_calls_total", 0) > 0 else None,
-            "structured_output_ok": met.get("schema_valid"),
-            "verification_status": "UNVERIFIED",
-            "model_calls": 1,
-        })
         if res["status"] == "COMPLETED":
             disp = ToolDispatcher(Path(proj["root_path"]), v4_root / "reports", [], cfg.get("security", {}))
-            rep_path = disp.write_report(f"{task['id']}_{task['profile']}.json", {"task": task, "result": res})
-            kanban.release_claim(task["id"], "Needs Review", report_path=str(rep_path))
-            executed.append({"task_id": task["id"], "profile": task["profile"], "state": "Needs Review", "report": str(rep_path)})
+            rep_path = disp.write_report(
+                f"{task['id']}_{dispatch_id}_{task['profile']}.json",
+                {"task": task, "dispatch_id": dispatch_id, "result": res},
+            )
+            receipt = kanban.complete_dispatch(
+                task["id"], dispatch_id, "Needs Review", outcome="succeeded", report_path=str(rep_path)
+            )
+            if receipt["accepted"]:
+                executed.append({
+                    "task_id": task["id"],
+                    "dispatch_id": dispatch_id,
+                    "profile": task["profile"],
+                    "state": "Needs Review",
+                    "report": str(rep_path),
+                })
+            else:
+                executed.append({
+                    "task_id": task["id"],
+                    "dispatch_id": dispatch_id,
+                    "profile": task["profile"],
+                    "state": receipt["task"]["state"],
+                    "dispatch_status": receipt["status"],
+                })
         elif res["status"] in {"PAUSED", "BLOCKED"}:
-            kanban.release_claim(task["id"], "Pending", review_note=res.get("escalation_reason", ""))
-            executed.append({"task_id": task["id"], "profile": task["profile"], "state": "Pending", "reason": res.get("escalation_reason", "")})
+            receipt = kanban.complete_dispatch(
+                task["id"], dispatch_id, "Pending", outcome="deferred", review_note=res.get("escalation_reason", "")
+            )
+            executed.append({
+                "task_id": task["id"],
+                "dispatch_id": dispatch_id,
+                "profile": task["profile"],
+                "state": receipt["task"]["state"],
+                "dispatch_status": receipt["status"],
+                "reason": res.get("escalation_reason", ""),
+            })
             break
         else:
-            kanban.release_claim(task["id"], "Blocked", review_note=res.get("escalation_reason", ""))
-            executed.append({"task_id": task["id"], "profile": task["profile"], "state": "Blocked", "reason": res.get("escalation_reason", "")})
+            receipt = kanban.complete_dispatch(
+                task["id"], dispatch_id, "Blocked", outcome="failed", review_note=res.get("escalation_reason", "")
+            )
+            executed.append({
+                "task_id": task["id"],
+                "dispatch_id": dispatch_id,
+                "profile": task["profile"],
+                "state": receipt["task"]["state"],
+                "dispatch_status": receipt["status"],
+                "reason": res.get("escalation_reason", ""),
+            })
+
+        if receipt["accepted"]:
+            reviewer.record_execution(res)
+            met = res.get("metrics", {})
+            TelemetryStore(v4_root / "state" / "telemetry.jsonl").record({
+                "task_id": task["id"],
+                "dispatch_id": dispatch_id,
+                "project_id": task["project_id"],
+                "task_category": task["profile"],
+                "complexity": "medium",
+                "risk_level": "low",
+                "supervisor": "autonomous_scheduler",
+                "selected_worker": cfg["provider"]["model"],
+                "execution_pattern": "CASCADE" if res.get("escalate") else "SINGLE",
+                "reasoning_effort": prof.get("thinking", False),
+                "routing_reason": "autonomous_read_only_cycle",
+                "escalated": bool(res.get("escalate")),
+                "escalation_reason": res.get("escalation_reason", ""),
+                "context_tokens": met.get("prompt_tokens"),
+                "output_tokens": met.get("output_tokens"),
+                "elapsed_sec": met.get("latency_sec"),
+                "load_sec": met.get("load_sec"),
+                "tool_calling_ok": met.get("tool_calls_ok", 0) > 0 if met.get("tool_calls_total", 0) > 0 else None,
+                "structured_output_ok": met.get("schema_valid"),
+                "verification_status": "UNVERIFIED",
+                "model_calls": 1,
+            })
 
     if cfg["provider"].get("unload_on_autonomous_pause", True):
         unload_ollama_model(cfg["provider"]["endpoint"], cfg["provider"]["model"])

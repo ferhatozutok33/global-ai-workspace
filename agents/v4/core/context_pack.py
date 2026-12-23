@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .code_intel import build_or_update_python_index, build_repo_map, lookup_symbol
-from .memory_index import is_private_markdown, search_memory_passages
+from .memory_index import is_private_markdown, search_lessons, search_memory_passages
 from .sandbox import project_cache_key, resolve_safe_read_path, sha256_short
 
 BINARY_EXTS = {".exe", ".dll", ".pyd", ".so", ".slx", ".mdl", ".step", ".stp", ".stl", ".png", ".jpg", ".jpeg", ".pdf", ".zip", ".gguf", ".bin"}
@@ -20,6 +20,12 @@ def pack_targeted_context(
     max_total_chars: int = 16000,
     include_repo_map: bool = False,
     memory_query: str | None = None,
+    lesson_query: str | None = None,
+    lesson_memory_root: Path | None = None,
+    lesson_project: str | None = None,
+    lesson_type: str | None = None,
+    lesson_category: str | None = None,
+    max_lesson_chars: int = 2200,
 ) -> dict[str, Any]:
     """Build a minimal targeted context packet excluding secrets, binaries, build artifacts, and duplicates."""
     seen_hashes: set[str] = set()
@@ -77,4 +83,14 @@ def pack_targeted_context(
         out["repo_map"] = repo_map
     if memory_query and cache_dir is not None:
         out["memory_passages"] = search_memory_passages(project_root, memory_query, cache_dir=cache_dir)
+    if lesson_query and cache_dir is not None:
+        out["verified_lessons"] = search_lessons(
+            lesson_memory_root or project_root,
+            lesson_query,
+            cache_dir=cache_dir,
+            project=lesson_project,
+            lesson_type=lesson_type,
+            category=lesson_category,
+            max_total_chars=max_lesson_chars,
+        )
     return out

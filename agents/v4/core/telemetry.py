@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import statistics
 import time
 from datetime import datetime, timedelta, timezone
@@ -55,13 +56,31 @@ class ObservationWindow:
         self.path = v4_root / "state" / "observation_window.json"
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def start_or_load(self, policy_version: str = "4.5.0") -> dict[str, Any]:
+    def start_or_load(self, policy_version: str = "4.5.0", now_ts: float | None = None) -> dict[str, Any]:
         if self.path.exists():
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            ref_now = time.time() if now_ts is None else float(now_ts)
+            ends_at = data.get("ends_at_ts")
+            if isinstance(ends_at, (int, float)) and not isinstance(ends_at, bool):
+                remaining = float(ends_at) - ref_now
+                expired = remaining <= 0.0
+                data["status"] = "COMPLETED" if expired else "ACTIVE"
+                data["expired"] = expired
+                data["remaining_sec"] = round(max(0.0, remaining), 1)
+            else:
+                data["status"] = "INVALID"
+                data["expired"] = True
+                data["remaining_sec"] = 0.0
+            # Observation expiry never grants auto-mutation authority (read-only compute; disk file preserved).
+            data["auto_mutation_enabled"] = False
+            data["mutation_authorized"] = False
+            return data
         now = datetime.now(timezone.utc)
         end = now + timedelta(days=7)
         data = {
             "status": "ACTIVE",
+            "expired": False,
+            "remaining_sec": float(7 * 86400),
             "started_at_ts": now.timestamp(),
             "ends_at_ts": end.timestamp(),
             "started_at_iso": now.isoformat(),
@@ -70,6 +89,7 @@ class ObservationWindow:
             "policy_version": policy_version,
             "profile_versions": get_profile_versions(self.v4_root),
             "auto_mutation_enabled": False,
+            "mutation_authorized": False,
             "telemetry_scope": "V4 local worker, CLI routed tasks, and explicitly recorded tasks only; native host UI turns are unobservable unless explicitly logged.",
         }
         self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -276,8 +296,22 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
     win = ObservationWindow(v4_root).start_or_load()
     t_store = TelemetryStore(v4_root / "state" / "telemetry.jsonl")
     l_store = QwenLearningStore(v4_root / "state" / "qwen_learning.jsonl")
-    records = t_store.load_all()
-    learning = l_store.load_all()
+    records_all = t_store.load_all()
+    learning_all = l_store.load_all()
+    post_observation_events = 0
+    if (
+        win.get("status") == "COMPLETED"
+        and isinstance(win.get("started_at_ts"), (int, float))
+        and isinstance(win.get("ends_at_ts"), (int, float))
+    ):
+        start_ts = float(win["started_at_ts"])
+        end_ts = float(win["ends_at_ts"])
+        records = [r for r in records_all if isinstance(r.get("ts"), (int, float)) and start_ts <= float(r["ts"]) <= end_ts]
+        post_observation_events = len(records_all) - len(records)
+        learning = [l for l in learning_all if not isinstance(l.get("ts"), (int, float)) or start_ts <= float(l["ts"]) <= end_ts]
+    else:
+        records = records_all
+        learning = learning_all
     n = len(records)
 
     by_cat: dict[str, int] = {}
@@ -341,6 +375,10 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
         recommendations.append("Review false-positive examples in state/qwen_learning.jsonl before proposing profile rule updates.")
 
     guard_skips = sum(1 for r in records if str(r.get("selected_worker", "")) == "NONE_RESOURCE_GUARD")
+    verified_tasks = sum(1 for r in records if r.get("verification_status") == "VERIFIED")
+    rejected_tasks = sum(1 for r in records if r.get("verification_status") == "REJECTED")
+    fp_events = sum(1 for r in records if int(r.get("false_positive", 0)) > 0)
+    fn_events = sum(1 for r in records if int(r.get("false_negative", 0)) > 0)
     kanban_path = v4_root / "state" / "kanban.json"
     metrics_path = v4_root / "state" / "metrics.json"
     kanban_summary: dict[str, Any] = {}
@@ -358,18 +396,38 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
             elif note.startswith("[failed]"):
                 tier_counts["failed"] += 1
     reviewer_metrics: dict[str, Any] = {}
+    reviewer_finding_metrics: dict[str, Any] = {}
+    reviews_logged = 0
+    metrics_totals: dict[str, Any] = {}
     if metrics_path.exists():
         mdata = json.loads(metrics_path.read_text(encoding="utf-8"))
+        reviews_logged = len(mdata.get("reviews", []))
         reviewer_metrics = {
             "true_positives": mdata.get("true_positives", 0),
             "false_positives": mdata.get("false_positives", 0),
             "false_negatives": mdata.get("false_negatives", 0),
             "valid_no_findings": mdata.get("valid_no_findings", 0),
-            "reviews_logged": len(mdata.get("reviews", [])),
+            "reviews_logged": reviews_logged,
         }
+        reviewer_finding_metrics = {
+            "true_positives": mdata.get("true_positives", 0),
+            "false_positives": mdata.get("false_positives", 0),
+            "false_negatives": mdata.get("false_negatives", 0),
+            "valid_no_findings": mdata.get("valid_no_findings", 0),
+        }
+        metrics_totals = {
+            "tasks_total": mdata.get("tasks_total", 0),
+            "tasks_completed": mdata.get("tasks_completed", 0),
+            "total_tokens": mdata.get("total_tokens", 0),
+            "total_latency_sec": mdata.get("total_latency_sec", 0.0),
+        }
+
+    cum_ctx = sum(ctx_toks) if ctx_toks else 0
+    cum_out = sum(out_toks) if out_toks else 0
 
     return {
         "observation_window": win,
+        "post_observation_events": post_observation_events,
         "sample_sufficiency": "sufficient" if n >= 10 else f"insufficient_samples ({n}/10 minimum)",
         "total_real_tasks": n,
         "by_category": by_cat,
@@ -390,6 +448,40 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
         "total_model_calls": tot_calls,
         "measurable_context_tokens": sum(ctx_toks) if ctx_toks else None,
         "measurable_output_tokens": sum(out_toks) if out_toks else None,
+        "task_level_breakdown": {
+            "telemetry_events_total": n,
+            "qwen_executed": qn,
+            "resource_guard_skipped": guard_skips,
+            "verified": verified_tasks,
+            "rejected": rejected_tasks,
+            "unverified": unverified_cnt,
+            "kanban_reviewed_tiers": tier_counts,
+            "kanban_by_state": kanban_summary,
+            "reviews_logged": reviews_logged,
+            "metrics_store_tasks_total": metrics_totals.get("tasks_total"),
+            "metrics_store_tasks_completed": metrics_totals.get("tasks_completed"),
+        },
+        "finding_level_breakdown": {
+            "telemetry_annotated": {
+                "false_positive_sum": fp_total,
+                "false_negative_sum": fn_total,
+                "events_with_false_positive": fp_events,
+                "events_with_false_negative": fn_events,
+            },
+            "supervisor_reviewer": reviewer_finding_metrics,
+        },
+        "token_semantics": {
+            "cumulative_prompt_tokens": cum_ctx if ctx_toks else None,
+            "cumulative_output_tokens": cum_out if out_toks else None,
+            "cumulative_total_tokens": (cum_ctx + cum_out) if (ctx_toks or out_toks) else None,
+            "max_task_cumulative_prompt_tokens": max(ctx_toks) if ctx_toks else None,
+            "metrics_store_totals": metrics_totals,
+            "note": (
+                "telemetry.jsonl context_tokens reflects cumulative prompt tokens summed across "
+                "all tool-calling steps per task, not instantaneous context-window occupancy; "
+                "native host UI turns remain unobservable unless explicitly read from provider stores."
+            ),
+        },
         "user_corrections": user_corr,
         "learning_examples_count": len(learning),
         "reconciled_counts": {
@@ -415,4 +507,133 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
             "provider_subscription_quota_consumption (host UI turns not observable from V4)",
             "counterfactual_untested_models",
         ],
+    }
+
+
+def _safe_nonneg_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def summarize_antigravity_transcript(transcript_path: Path) -> dict[str, Any]:
+    """Summarize Antigravity transcript.jsonl without double-counting reasoning tokens (included in output_tokens)."""
+    if not transcript_path.exists():
+        return {"status": "UNOBSERVABLE", "reason": "transcript_not_found"}
+    uncached_in = cache_read = output_tok = calls = 0
+    try:
+        lines = transcript_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return {"status": "UNOBSERVABLE", "reason": f"read_error: {exc}"}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
+            calls += 1
+            uncached_in += _safe_nonneg_int(obj.get("input_tokens"))
+            cache_read += _safe_nonneg_int(obj.get("cache_read_tokens"))
+            output_tok += _safe_nonneg_int(obj.get("output_tokens"))
+    if calls == 0:
+        return {"status": "UNOBSERVABLE", "reason": "no_planner_responses"}
+    return {
+        "provider": "antigravity",
+        "status": "OBSERVED",
+        "calls": calls,
+        "uncached_input_tokens": uncached_in,
+        "cached_input_tokens": cache_read,
+        "output_tokens_incl_reasoning": output_tok,
+        "total_tokens": uncached_in + cache_read + output_tok,
+        "reasoning_included_in_output": True,
+    }
+
+
+def summarize_codex_rollout(rollout_path: Path) -> dict[str, Any]:
+    """Summarize Codex rollout JSONL using final total_token_usage (no reasoning double-count)."""
+    if not rollout_path.exists():
+        return {"status": "UNOBSERVABLE", "reason": "rollout_not_found"}
+    final_tot: dict[str, Any] | None = None
+    try:
+        lines = rollout_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return {"status": "UNOBSERVABLE", "reason": f"read_error: {exc}"}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        payload = obj.get("payload")
+        if isinstance(payload, dict) and payload.get("type") == "token_count":
+            info = payload.get("info")
+            if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
+                final_tot = info["total_token_usage"]
+    if not final_tot:
+        return {"status": "UNOBSERVABLE", "reason": "no_token_count_events"}
+    total_in = _safe_nonneg_int(final_tot.get("input_tokens"))
+    cached_in = _safe_nonneg_int(final_tot.get("cached_input_tokens"))
+    output_tok = _safe_nonneg_int(final_tot.get("output_tokens"))
+    reasoning_tok = _safe_nonneg_int(final_tot.get("reasoning_output_tokens"))
+    return {
+        "provider": "codex",
+        "status": "OBSERVED",
+        "uncached_input_tokens": max(0, total_in - cached_in),
+        "cached_input_tokens": cached_in,
+        "output_tokens_incl_reasoning": output_tok,
+        "reasoning_output_tokens": reasoning_tok,
+        "total_tokens": total_in + output_tok,
+        "reasoning_included_in_output": True,
+    }
+
+
+def summarize_opencode_session(opencode_db_path: Path, session_id: str) -> dict[str, Any]:
+    """Summarize OpenCode session_v2 row in read-only mode (output excludes reasoning)."""
+    if not opencode_db_path.exists():
+        return {"status": "UNOBSERVABLE", "reason": "opencode_db_not_found"}
+    uri = f"{opencode_db_path.resolve().as_uri()}?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            row = con.execute(
+                "SELECT cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write "
+                "FROM session_v2 WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return {"status": "UNOBSERVABLE", "reason": f"sqlite_error: {exc}"}
+    if row is None:
+        return {"status": "UNOBSERVABLE", "reason": "session_not_found"}
+    try:
+        cost = float(row[0] or 0.0)
+    except (TypeError, ValueError):
+        cost = 0.0
+    uncached_in = _safe_nonneg_int(row[1])
+    out_tok = _safe_nonneg_int(row[2])
+    reas_tok = _safe_nonneg_int(row[3])
+    cache_read = _safe_nonneg_int(row[4])
+    cache_write = _safe_nonneg_int(row[5])
+    return {
+        "provider": "opencode",
+        "status": "OBSERVED",
+        "uncached_input_tokens": uncached_in,
+        "cached_input_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "output_tokens_excl_reasoning": out_tok,
+        "reasoning_tokens": reas_tok,
+        "total_tokens": uncached_in + cache_read + cache_write + out_tok + reas_tok,
+        "cost_usd": cost,
+        "reasoning_included_in_output": False,
     }

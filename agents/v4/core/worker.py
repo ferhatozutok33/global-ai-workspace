@@ -10,7 +10,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from .context_pack import pack_targeted_context
 from .resources import check_resources, single_concurrency_lock, unload_ollama_model
+from .reviewer import ReviewCache, enforce_pre_execution_design_gate, is_profile_read_only, max_severity_tier
+from .routing import AdaptiveRouter, SupervisorRouter, evaluate_decision_gate
+from .sandbox import resolve_safe_read_path, sanitize_untrusted_text
 from .tools import ToolDispatcher
 
 
@@ -202,7 +206,160 @@ def _try_parse_json(raw: str) -> Any | None:
     try:
         return json.loads(s)
     except json.JSONDecodeError:
+        dec = json.JSONDecoder()
+        for idx, ch in enumerate(s):
+            if ch == "{":
+                try:
+                    obj, _ = dec.raw_decode(s, idx)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    continue
         return None
+
+
+def _norm_rel_path(rel_path: str) -> str:
+    norm = rel_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def select_verified_learning_hints(
+    learning_path: Path | None,
+    task_type: str,
+    *,
+    max_hints: int = 2,
+    max_chars: int = 280,
+    exclude_terms: list[str] | None = None,
+    project_id: str | None = None,
+) -> list[str]:
+    """Return compact, verified, generalizable learning hints; never inject rejected/overflow/project-leak/holdout records."""
+    if learning_path is None or not learning_path.exists():
+        return []
+    excl = [t.lower() for t in (exclude_terms or []) if t]
+    case_log_prefix = re.compile(r"^(accurately|verified no|deterministic pass|correctly noted|sd acceptance)\b", re.IGNORECASE)
+    file_line_leak = re.compile(r"\b[A-Za-z0-9_.-]+\.(md|py|json|txt):\d+", re.IGNORECASE)
+    proj_specific_tokens = ("proje_gunlugu", "sohbet_arsivi", "devir.md", "status.md", "bench/plan.md", "v4_config.json", "holdout", "s1-", "d-001", "dflash", "n-gram", "seppia", "gpu-unlock", "meturad")
+    hints: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for line in learning_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if str(row.get("verified_outcome") or "").strip().upper() != "VERIFIED":
+            continue
+        kind = str(row.get("kind") or "")
+        if kind in {"context_overflow", "missed_bug", "missing_evidence"}:
+            continue
+        if task_type and row.get("task_type") != task_type:
+            continue
+        row_pid = row.get("project_id")
+        if project_id and row_pid and str(row_pid) != str(project_id):
+            continue
+        fb = str(row.get("actionable_feedback") or row.get("correct_behavior") or "").strip()
+        if not fb:
+            continue
+        low = fb.lower()
+        if "overflow" in low or "rejected" in low or any(t in low for t in excl):
+            continue
+        # Skip project-specific historical case summaries that do not generalize across repos
+        if case_log_prefix.search(fb) or file_line_leak.search(fb) or any(tok in low for tok in proj_specific_tokens):
+            continue
+        compact = fb[:140]
+        if compact in seen or total_chars + len(compact) > max_chars:
+            continue
+        seen.add(compact)
+        hints.append(compact)
+        total_chars += len(compact)
+        if len(hints) >= max_hints:
+            break
+    return hints
+
+
+_KNOWN_CITE_EXTS = (
+    "py|md|txt|json|yml|yaml|toml|ini|cfg|log|csv|js|ts|tsx|jsx|c|cpp|h|hpp|"
+    "rs|go|m|slx|pdf|docx|xlsx|html|css|sh|ps1|bat"
+)
+_STR_CITE_RE = re.compile(
+    rf"(?<![:/\w])((?:\.?\.?/)?[A-Za-z0-9_./\\-]+\.(?:{_KNOWN_CITE_EXTS}))(?::(\d+)(?:-(\d+))?)?(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
+def validate_output_evidence(
+    parsed: dict[str, Any],
+    dispatcher: ToolDispatcher,
+    project_root: Path,
+    target_files: list[str] | None = None,
+) -> dict[str, Any]:
+    """Deterministically verify cited file paths and line ranges against project_root and observed tools."""
+    unverified: list[dict[str, str]] = []
+    checked = 0
+    line_count_cache: dict[str, int] = {}
+    list_keys = ("findings", "hotspots", "stale_items", "proposed_updates", "sources", "gaps")
+    str_cite_re = _STR_CITE_RE
+
+    def _check_citation(field: str, raw_path: str, lr: Any = None) -> None:
+        nonlocal checked
+        checked += 1
+        rel = _norm_rel_path(raw_path)
+        try:
+            resolved = resolve_safe_read_path(project_root, rel)
+        except Exception as exc:
+            unverified.append({"field": field, "path": raw_path, "reason": f"sandbox_or_missing:{exc}"})
+            return
+        if not resolved.is_file():
+            unverified.append({"field": field, "path": raw_path, "reason": "file_not_found"})
+            return
+        if lr is not None:
+            m = re.match(r"^\s*(\d+)(?:\s*-\s*(\d+))?", str(lr))
+            if m:
+                start_ln = int(m.group(1))
+                end_ln = int(m.group(2)) if m.group(2) else start_ln
+                key_str = str(resolved)
+                if key_str not in line_count_cache:
+                    if resolved.stat().st_size > 1_000_000:
+                        with resolved.open("r", encoding="utf-8", errors="replace") as fh:
+                            line_count_cache[key_str] = sum(1 for _ in fh)
+                    else:
+                        line_count_cache[key_str] = len(resolved.read_text(encoding="utf-8", errors="replace").splitlines())
+                total_ln = line_count_cache[key_str]
+                if start_ln < 1 or end_ln < start_ln or (total_ln > 0 and end_ln > total_ln):
+                    unverified.append({
+                        "field": field,
+                        "path": raw_path,
+                        "reason": f"line_out_of_bounds:{start_ln}-{end_ln}/{total_ln}",
+                    })
+
+    for key in list_keys:
+        items = parsed.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict):
+                raw_path = item.get("file_path") or item.get("path") or item.get("file") or item.get("doc_path")
+                if raw_path and isinstance(raw_path, str):
+                    _check_citation(key, raw_path, item.get("line_range") or item.get("line"))
+            elif isinstance(item, str):
+                # Strip URLs before scanning free text for local file citations
+                cleaned_item = re.sub(r"https?://\S+", " ", item)
+                m_str = str_cite_re.search(cleaned_item)
+                if m_str:
+                    lr_str = f"{m_str.group(2)}-{m_str.group(3)}" if m_str.group(3) else m_str.group(2)
+                    _check_citation(key, m_str.group(1), lr_str)
+
+    return {
+        "valid": len(unverified) == 0,
+        "checked_items": checked,
+        "unverified_citations": unverified,
+        "coverage": dispatcher.get_coverage_summary(target_files),
+    }
 
 
 def resolve_provider_cfg(cfg: dict[str, Any], backend: str | None = None) -> dict[str, Any]:
@@ -236,8 +393,81 @@ def run_worker_task(
     cancel_check: Callable[[], bool] | None = None,
     provider: BaseProvider | None = None,
     backend: str | None = None,
+    context_files: list[str] | None = None,
+    context_symbols: list[str] | None = None,
+    memory_query: str | None = None,
+    lesson_query: str | None = None,
+    lesson_memory_root: Path | None = None,
+    include_repo_map: bool = False,
+    enable_learning_hints: bool = False,
+    learning_path: Path | None = None,
+    exclude_learning_terms: list[str] | None = None,
+    design_review_context: dict[str, Any] | None = None,
+    router: AdaptiveRouter | None = None,
+    review_cache: ReviewCache | None = None,
+    trusted_project_id: str | None = None,
 ) -> dict[str, Any]:
     """Run a single local-worker task with concurrency lock, mid-run guard, direct JSON finalization, and overflow check."""
+    # Findings #1, #5, #11: NEVER bypass the gate when design_review_context is None,
+    # and NEVER accept caller-supplied ctx["review_cache_path"].
+    v4_root = Path(__file__).resolve().parent.parent
+    active_router = router or AdaptiveRouter(SupervisorRouter(v4_root / "state" / "supervisor_state.json", cfg))
+    active_cache = review_cache or ReviewCache(v4_root / "state" / "review_cache.json")
+    profile_read_only = is_profile_read_only(profile)
+    base_ctx: dict[str, Any] = {
+        "task_category": str(profile.get("name", "read_only_audit" if profile_read_only else "coding")),
+        "complexity": "low" if profile_read_only else "medium",
+        "risk_level": "low" if profile_read_only else "medium",
+        "requires_write": not profile_read_only,
+        "architectural_change": False,
+    }
+    if design_review_context is None:
+        eff_ctx: dict[str, Any] = base_ctx
+    elif not isinstance(design_review_context, dict) or not design_review_context:
+        eff_ctx = design_review_context
+    else:
+        eff_ctx = dict(design_review_context)
+        eff_ctx["complexity"] = max_severity_tier(base_ctx["complexity"], str(eff_ctx.get("complexity", "low")))
+        eff_ctx["risk_level"] = max_severity_tier(base_ctx["risk_level"], str(eff_ctx.get("risk_level", "low")))
+        eff_ctx["requires_write"] = bool(base_ctx["requires_write"] or eff_ctx.get("requires_write", False))
+        eff_ctx["architectural_change"] = bool(base_ctx["architectural_change"] or eff_ctx.get("architectural_change", False))
+
+    eff_project_id = str(trusted_project_id or project_root.name).strip()
+    dr_check = enforce_pre_execution_design_gate(
+        active_router,
+        eff_ctx,
+        review_cache=active_cache,
+        trusted_project_id=eff_project_id,
+    )
+    if not dr_check["allowed"]:
+        return {
+            "status": "BLOCKED",
+            "escalate": not autonomous,
+            "escalation_reason": f"design_review_gate:{dr_check['gate']['status']}",
+            "provider_called": False,
+            "design_review": dr_check["design_review"],
+            "design_review_gate": dr_check["gate"],
+            "scope_delta": dr_check["scope_delta"],
+            "attestation": dr_check.get("attestation"),
+        }
+
+    # Deterministic action-level decision gate (read-only workers can never perform code_edit).
+    gate_action = "code_edit" if (isinstance(eff_ctx, dict) and eff_ctx.get("requires_write")) else "read_only_audit"
+    dg = evaluate_decision_gate(
+        gate_action,
+        actor_role="worker",
+        is_read_only=profile_read_only,
+        expected_scope=eff_project_id,
+    )
+    if not dg["allowed"]:
+        return {
+            "status": "BLOCKED",
+            "escalate": not autonomous,
+            "escalation_reason": f"decision_gate:{dg['reason']}",
+            "provider_called": False,
+            "decision_gate": dg,
+        }
+
     res_status = check_resources(cfg, autonomous=autonomous, mid_run=False, ignore_idle=ignore_idle)
     if not res_status["ok"]:
         return {
@@ -275,6 +505,43 @@ def run_worker_task(
         f"Report only tool-observed evidence. Forbidden: {', '.join(profile.get('forbidden_actions', []))}.\n"
         f"Use search_code for targeted lookups in large files and keep summaries concise."
     )
+    if enable_learning_hints:
+        lp = learning_path or (reports_dir.parent / "state" / "qwen_learning.jsonl")
+        hints = select_verified_learning_hints(lp, str(profile.get("name", "")), exclude_terms=exclude_learning_terms)
+        if hints:
+            sys_msg += "\nVerified hints: " + " | ".join(hints)
+
+    effective_prompt = task_prompt
+    packed_meta: dict[str, Any] | None = None
+    if context_files or context_symbols or memory_query or lesson_query:
+        packed = pack_targeted_context(
+            project_root=project_root,
+            files=context_files or [],
+            symbols=context_symbols,
+            cache_dir=reports_dir.parent / "state",
+            max_chars_per_file=3000,
+            max_total_chars=8000,
+            include_repo_map=include_repo_map,
+            memory_query=memory_query,
+            lesson_query=lesson_query,
+            lesson_memory_root=lesson_memory_root,
+            lesson_project=trusted_project_id,
+        )
+        mem_hits = len(packed.get("memory_passages", {}).get("hits", [])) if isinstance(packed.get("memory_passages"), dict) else 0
+        les_hits = len(packed.get("verified_lessons", {}).get("hits", [])) if isinstance(packed.get("verified_lessons"), dict) else 0
+        packed_meta = {
+            "files_included": packed["files_included"],
+            "total_chars": packed["total_chars"],
+            "skipped": packed["skipped"],
+            "memory_passages": mem_hits,
+            "verified_lessons": les_hits,
+        }
+        packet_json = json.dumps(
+            {k: v for k, v in packed.items() if k in {"sections", "symbols", "repo_map", "memory_passages", "verified_lessons"} and v},
+            ensure_ascii=False,
+        )
+        # Prefix-cache friendly ordering: stable task prompt first, variable context_pack second.
+        effective_prompt = f"{task_prompt}\n\n{sanitize_untrusted_text(packet_json, 'context_pack')}"
 
     t0 = time.monotonic()
     tool_calls_ok = 0
@@ -294,7 +561,7 @@ def run_worker_task(
                     return {"status": "CANCELLED", "escalate": True, "escalation_reason": "cancelled_by_caller"}
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": sys_msg},
-                    {"role": "user", "content": task_prompt},
+                    {"role": "user", "content": effective_prompt},
                 ]
                 try:
                     resp: dict[str, Any] = {}
@@ -398,6 +665,7 @@ def run_worker_task(
                         last_error = "json_decode_failed"
                         continue
 
+                    ev_check = validate_output_evidence(parsed, dispatcher, project_root, target_files=context_files)
                     escalate_flag = bool(parsed.get("needs_escalation", False)) or context_overflow
                     esc_reason = parsed.get("escalation_reason", "")
                     if context_overflow and not esc_reason:
@@ -408,6 +676,8 @@ def run_worker_task(
                         "escalate": escalate_flag,
                         "escalation_reason": esc_reason,
                         "output": parsed,
+                        "evidence_check": ev_check,
+                        "context_pack": packed_meta,
                         "metrics": {
                             "latency_sec": round(time.monotonic() - t0, 3),
                             "load_sec": round(load_s_total, 3),
@@ -421,6 +691,9 @@ def run_worker_task(
                             "tool_calls_total": tool_calls_total,
                             "tool_calls_ok": tool_calls_ok,
                             "schema_valid": True,
+                            "evidence_valid": ev_check["valid"],
+                            "evidence_checked_items": ev_check["checked_items"],
+                            "coverage_ratio": ev_check["coverage"]["coverage_ratio"],
                             "attempts": attempt + 1,
                         },
                     }

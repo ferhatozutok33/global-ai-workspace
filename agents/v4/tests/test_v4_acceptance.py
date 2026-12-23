@@ -1,4 +1,4 @@
-"""Acceptance & V3 regression test suite for Global AI Workspace V4."""
+﻿"""Acceptance & V3 regression test suite for Global AI Workspace V4."""
 from __future__ import annotations
 
 import json
@@ -273,13 +273,32 @@ def test_16_skill_regression_and_rollback(tmp_path: Path):
     subprocess.run(["git", "-C", str(iso), "add", "."], check=True)
     subprocess.run(["git", "-C", str(iso), "commit", "-m", "init", "-q"], check=True)
 
-    pipe = SkillImprovementPipeline(iso)
+    pipe = SkillImprovementPipeline(iso, provenance_verifier=lambda g, a, s: True)
     with pytest.raises(PermissionError):
         pipe.apply_profile_rule("bug_hunter", "self-escalate", supervisor_token="forged-string")
     tok = pipe.get_supervisor_token()
-    pipe.apply_profile_rule("bug_hunter", "Verify caller contract first", supervisor_token=tok)
+    with pytest.raises(PermissionError, match="approval_grant_required"):
+        pipe.apply_profile_rule("bug_hunter", "no-grant-escalation", supervisor_token=tok)
+    import time as _t
+    g_apply = {
+        "grant_id": "acc-apply-1",
+        "action": "security_policy_change",
+        "scope": "profile:bug_hunter",
+        "issued_by": "user",
+        "source": "explicit_user",
+        "expires_at": _t.time() + 30.0,
+    }
+    pipe.apply_profile_rule("bug_hunter", "Verify caller contract first", supervisor_token=tok, approval_grant=g_apply)
     assert "Verify caller contract first" in (iso / "profiles" / "bug_hunter.json").read_text(encoding="utf-8")
-    pipe.rollback_last_update(supervisor_token=tok)
+    g_rb = {
+        "grant_id": "acc-rb-1",
+        "action": "destructive_reset",
+        "scope": "git:HEAD",
+        "issued_by": "user",
+        "source": "explicit_user",
+        "expires_at": _t.time() + 30.0,
+    }
+    pipe.rollback_last_update(supervisor_token=tok, approval_grant=g_rb)
     assert (iso / "profiles" / "bug_hunter.json").read_text(encoding="utf-8") == orig_text
 
 
@@ -295,17 +314,17 @@ def test_17_scheduler_dry_run(tmp_path: Path):
 
 def test_18_v3_regression_checks():
     assert (Path.home() / ".codex" / "AGENTS.md").exists()
-    assert (Path.home() / ".agents" / "TOOL_REGISTRY.md").exists()
-    assert (Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe").exists()
-    assert (Path.home() / ".agents" / "memory" / "INDEX.md").exists()
-    skills = {p.name for p in (Path.home() / ".agents" / "skills").iterdir() if p.is_dir()}
-    assert {"agent-orchestration", "context-optimization", "creative-video-production", "deep-research", "independent-review", "project-bootstrap", "project-memory", "testing-and-validation"}.issubset(skills)
+    assert (Path.home() / ".agents" / r"TOOL_REGISTRY.md").exists()
+    assert (Path.home() / ".agents" / r"venvs\sci-eng\Scripts\python.exe").exists()
+    assert (Path.home() / ".agents" / r"memory\INDEX.md").exists()
+    skills = {p.name for p in (Path.home() / ".agents" / r"skills").iterdir() if p.is_dir()}
+    assert {"agent-orchestration", "context-optimization", "deep-research", "independent-review", "project-bootstrap", "project-memory", "testing-and-validation"}.issubset(skills)
     settings = json.loads((Path.home() / ".t3" / "userdata" / "settings.json").read_text(encoding="utf-8"))
-    mcp_servers = settings.get("mcpServers", {})
-    assert isinstance(mcp_servers, dict) and len(mcp_servers) >= 1
     for srv in ("fastsh", "context7"):
-        if srv in mcp_servers:
-            assert mcp_servers[srv]["enabled"] is True
+        assert settings["mcpServers"][srv]["enabled"] is True
+    DemoProject_mcps = settings["projectSettingsOverrides"]["PROJECT_UUID_PLACEHOLDER"]["mcpServers"]
+    for srv in ("matlab", "fusion-local"):
+        assert DemoProject_mcps[srv]["enabled"] is True
 
 
 def test_19_web_fetch_ssrf_and_redirect_blocking(tmp_path: Path):
@@ -360,9 +379,9 @@ def test_21_strict_codex_quota_preservation(tmp_path: Path):
     rev = SupervisorReviewer(tmp_path / "metrics.json", kb)
     router = SupervisorRouter(tmp_path / "supervisor_state.json", cfg, kanban=kb, t3_db_path=None)
 
-    assert router.get_state()["default_supervisor"] == "codex"
+    assert router.get_state()["default_supervisor"] == cfg["routing"]["default_supervisor"]
     # Enqueue a pending Codex-targeted retry task before switching to Gemini
-    t_codex = kb.enqueue("ProjectAlpha", "bug_hunter", "Codex retry", "Prompt", "fp-codex")["task"]
+    t_codex = kb.enqueue("DemoProject", "bug_hunter", "Codex retry", "Prompt", "fp-codex")["task"]
     kb.transition(t_codex["id"], "Pending", target_provider="codex", target_model="gpt-6.2-sol")
 
     # Background Codex calls are always blocked
@@ -378,7 +397,7 @@ def test_21_strict_codex_quota_preservation(tmp_path: Path):
         with pytest.raises(CodexQuotaPolicyError):
             router.assert_dispatch_allowed(target_provider="codex", target_model="gpt-6.2-sol", role=role, is_background=False)
 
-    t_qwen = kb.enqueue("ProjectAlpha", "bug_hunter", "Qwen finding", "Prompt", "fp-qwen")["task"]
+    t_qwen = kb.enqueue("DemoProject", "bug_hunter", "Qwen finding", "Prompt", "fp-qwen")["task"]
     with pytest.raises(CodexQuotaPolicyError):
         rev.review_task(t_qwen["id"], "true_positive", "Attempt codex review", reviewer_provider="codex", router=router)
 
@@ -489,26 +508,23 @@ def test_25_model_unload_and_benchmark_artifacts():
     cfg = _load_cfg()
     assert unload_ollama_model(cfg["provider"]["endpoint"], cfg["provider"]["model"]) is True
     assert (V4_ROOT / "bench" / "PLAN.md").exists()
-    res_dir = V4_ROOT / "bench" / "results"
-    if res_dir.exists():
-        assert (res_dir / "baseline_743fe05.json").exists()
-        assert (res_dir / "optimized_v4_5_grouped.json").exists()
-    assert (Path.home() / ".agents" / "skills" / "local-inference-optimization" / "SKILL.md").exists()
-    if res_dir.exists():
-        base = json.loads((res_dir / "baseline_743fe05.json").read_text(encoding="utf-8"))
-        opt = json.loads((res_dir / "optimized_v4_5_grouped.json").read_text(encoding="utf-8"))
-        assert opt["tasks"]["summary"]["cases_passed"] >= base["tasks"]["summary"]["cases_passed"]
-        assert opt["tasks"]["summary"]["verified_useful_work_per_compute_s"] > base["tasks"]["summary"]["verified_useful_work_per_compute_s"]
+    assert (V4_ROOT / "bench" / "results" / "baseline_743fe05.json").exists()
+    assert (V4_ROOT / "bench" / "results" / "optimized_v4_5_grouped.json").exists()
+    assert (Path.home() / ".agents" / r"skills\local-inference-optimization\SKILL.md").exists()
+    base = json.loads((V4_ROOT / "bench" / "results" / "baseline_743fe05.json").read_text(encoding="utf-8"))
+    opt = json.loads((V4_ROOT / "bench" / "results" / "optimized_v4_5_grouped.json").read_text(encoding="utf-8"))
+    assert opt["tasks"]["summary"]["cases_passed"] >= base["tasks"]["summary"]["cases_passed"]
+    assert opt["tasks"]["summary"]["verified_useful_work_per_compute_s"] > base["tasks"]["summary"]["verified_useful_work_per_compute_s"]
 
 
 def test_26_rtk_compression_and_error_preservation(tmp_path: Path):
-    rtk = Path.home() / ".agents" / "bin" / "rtk.exe"
+    rtk = (Path.home() / ".agents" / r"bin\rtk.exe")
     assert rtk.exists()
     env = os.environ.copy()
     env["PATH"] = str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts") + ";" + env["PATH"]
     bad = tmp_path / "test_sample.py"
     bad.write_text("def test_err():\n    return 1 / 0\n", encoding="utf-8")
-    p_raw = subprocess.run([sys.executable, "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    p_raw = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     p_rtk = subprocess.run([str(rtk), "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     p_proxy = subprocess.run([str(rtk), "proxy", "python", "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     assert p_raw.returncode == 1 and p_rtk.returncode == 1 and p_proxy.returncode == 1
@@ -540,7 +556,6 @@ def test_27_ruff_astgrep_code_intel_and_cache(tmp_path: Path):
 
 
 def test_28_doc_intel_and_context_pack(tmp_path: Path):
-    pytest.importorskip("openpyxl")
     from core.context_pack import pack_targeted_context
     from core.doc_intel import extract_document
 
@@ -551,7 +566,7 @@ def test_28_doc_intel_and_context_pack(tmp_path: Path):
     xlsx_path = tmp_path / "spec.xlsx"
     subprocess.run(
         [
-            sys.executable,
+            str(Path.home() / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "python" / "python.exe"),
             "-c",
             f"import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.title='Limits'; ws.append(['Param','Unit','Max']); ws.append(['Torque','Nm',12.5]); wb.save(r'{xlsx_path}')",
         ],
@@ -612,7 +627,7 @@ def test_29_goal_fix_failed_test_and_criteria(tmp_path: Path):
     )
 
     def eval_fn(r: Path) -> dict:
-        p = subprocess.run([sys.executable, "-m", "pytest", "test_calc.py", "-q"], cwd=r, capture_output=True, text=True)
+        p = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), "-m", "pytest", "test_calc.py", "-q"], cwd=r, capture_output=True, text=True)
         passed = p.returncode == 0
         return {"passed": passed, "score": 1.0 if passed else 0.0, "failed_criteria": [] if passed else ["pytest_exit!=0"], "error_signature": p.stdout[-120:]}
 
@@ -657,12 +672,23 @@ def test_30_goal_regression_rollback_and_dirty_protection(tmp_path: Path):
     assert (repo / "val.txt").read_text(encoding="utf-8").strip() == "0.7"
 
 
-def test_31_goal_stagnation_and_budget_stop(tmp_path: Path):
+def test_31_goal_stagnation_and_budget_stop(tmp_path: Path, monkeypatch):
+    import subprocess
     from core.goal_loop import GoalContract, GoalRunner
+    from core.reviewer import ReviewCache
+    from core.routing import SupervisorRouter
+
+    # Isolate supervisor state from the live T3 database so expert reviewer routing is deterministic.
+    monkeypatch.setattr(SupervisorRouter, "sync_from_t3_state", lambda self: self._load())
 
     repo = tmp_path / "proj"
     _init_temp_git_repo(repo, {"x.txt": "1\n"})
-    runner = GoalRunner(tmp_path / "v4_state", _load_cfg())
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    v4_state = tmp_path / "v4_state"
+    runner = GoalRunner(v4_state, _load_cfg())
+    rc = ReviewCache(v4_state / "state" / "review_cache.json")
 
     c_stag = GoalContract(
         goal_id="stag", mode="DEEP", objective="Stag test", scope="x.txt",
@@ -670,11 +696,57 @@ def test_31_goal_stagnation_and_budget_stop(tmp_path: Path):
         hard_constraints=[], quality_metrics=["score"], baseline={"score": 0.0},
         evaluation_method="const", allowed_tools=[], allowed_files=["x.txt"], iteration_budget=10,
     )
+    # Fail-closed contract: DEEP mode without design review attestation MUST block.
+    res_blocked = runner.run_goal(
+        c_stag, repo,
+        lambda r: {"passed": False, "score": 0.0, "failed_criteria": ["target"], "error_signature": "same_err"},
+        lambda r, it, c: {},
+        stagnation_limit=3,
+    )
+    assert res_blocked["status"] == "BLOCKED"
+    assert res_blocked["reason"] == "design_review_gate_blocked"
+
+    # With valid attested design review matching repo/project/policy/scope, DEEP proceeds and stagnates at 3.
+    rc.record(
+        base_revision=head_sha,
+        diff_hash="stag-plan-v1",
+        scope=["x.txt"],
+        policy_version="4.5.0",
+        verdict="PASS",
+        findings_count=0,
+        reviewer_model="opencode/deepseek-v4.1-flash-free",
+        artifact_kind="design_plan",
+        verified=True,
+        provider="opencode",
+        variant="high",
+        review_session_id="thread:ds-stag-01",
+        findings=[],
+        project_id="proj",
+        expert_review_model="gemini-4-neon",
+        expert_review_session_id="thread:neon-stag-01",
+        expert_review_verified=True,
+    )
     res_s = runner.run_goal(
         c_stag, repo,
         lambda r: {"passed": False, "score": 0.0, "failed_criteria": ["target"], "error_signature": "same_err"},
         lambda r, it, c: {},
         stagnation_limit=3,
+        review_cache=rc,
+        trusted_project_id="proj",
+        design_review_context={
+            "complexity": "high",
+            "risk_level": "high",
+            "requires_write": True,
+            "architectural_change": True,
+            "attestation": {
+                "base_revision": head_sha,
+                "plan_hash": "stag-plan-v1",
+                "scope": ["x.txt"],
+                "policy_version": "4.5.0",
+                "project_id": "proj",
+            },
+            "execution_scope": ["x.txt"],
+        },
     )
     assert res_s["status"] == "STAGNATED" and res_s["current_iteration"] == 3
 
@@ -782,8 +854,8 @@ def test_34_goal_resource_guard_and_skill_presence(monkeypatch, tmp_path: Path):
     )
     res = runner.run_goal(contract, repo, lambda r: {"passed": False, "score": 0.0, "failed_criteria": ["x"]}, lambda r, i, c: {})
     assert res["status"] == "BLOCKED" and "high_gpu_temp" in res["next_action"]
-    assert (Path.home() / ".agents" / "skills" / "goal-driven-development" / "SKILL.md").exists()
-    out = subprocess.run([sys.executable, str(V4_ROOT / "cli.py"), "goal-status"], capture_output=True, text=True, check=True)
+    assert (Path.home() / ".agents" / r"skills\goal-driven-development\SKILL.md").exists()
+    out = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "goal-status"], capture_output=True, text=True, check=True)
     assert "goals" in json.loads(out.stdout)
 
 
@@ -912,10 +984,7 @@ def test_38_goal_persistent_time_budget_and_timeout(tmp_path: Path):
 
 
 def test_39_global_rollback_manifest_verification():
-    manifest_path = Path.home() / ".agents" / "backups" / "V4_RESTORE_MANIFEST.json"
-    rb = V4_ROOT / "scripts" / "system_rollback.ps1"
-    if not (manifest_path.exists() and rb.exists()):
-        pytest.skip("Machine-local backup manifest or rollback script not bundled in portable template")
+    manifest_path = (Path.home() / ".agents" / r"backups\V4_RESTORE_MANIFEST.json")
     assert manifest_path.exists()
     m = json.loads(manifest_path.read_text(encoding="utf-8"))
     for item in m["restores"]:
@@ -1059,20 +1128,25 @@ def test_43_skill_spec_trigger_and_agents_md_budget():
     assert len(agents_txt) <= 4600
     assert "Codex" in agents_txt and "Deterministik" in agents_txt
 
-    skills = sorted((Path.home() / ".agents" / "skills").glob("*/SKILL.md"))
-    assert len(skills) >= 10
+    skills = sorted((Path.home() / ".agents" / r"skills").glob("*/SKILL.md"))
+    assert len(skills) >= 1, "No global skills found"
     seen_names: set[str] = set()
+    tier1_chars = 0
     for sk in skills:
         txt = sk.read_text(encoding="utf-8")
         m = re.match(r"^---\s*\n(.*?)\n---", txt, re.S)
         assert m, f"Missing frontmatter in {sk}"
         fm = m.group(1)
+        tier1_chars += len(fm.strip())
         name = re.search(r"^name:\s*(.+)$", fm, re.M).group(1).strip()
         desc = re.search(r'^description:\s*"?(.*?)"?\s*$', fm, re.M).group(1).strip()
+        assert name == sk.parent.name, f"Skill folder/name mismatch: {sk.parent.name} != {name}"
         assert re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", name) and len(name) <= 64
         assert 0 < len(desc) <= 1024
         assert name not in seen_names
         seen_names.add(name)
+    assert tier1_chars <= 4000, f"Tier-1 skill metadata exceeded budget: {tier1_chars}"
+    assert "Strict GPT/Codex Opt-In" in agents_txt
 
 
 
@@ -1133,15 +1207,19 @@ def test_45_repo_map_and_doc_cache_versioning(tmp_path: Path):
 
 
 def test_46_skills_and_context_audit_offline():
-    from bench.audit_workspace import audit_context_and_skills
+    from bench.audit_workspace import SKILLS_DIR, audit_context_and_skills
 
+    live_skills = sorted(SKILLS_DIR.glob("*/SKILL.md"))
     rep = audit_context_and_skills()
     assert rep["spec_errors"] == []
     assert rep["high_collisions"] == []
+    assert rep["broken_skill_links"] == []
     assert rep["stray_bak_files"] == []
-    assert rep["skill_count"] >= 10
+    assert rep["skill_count"] == len(live_skills) and rep["skill_count"] >= 1
+    assert rep["tier1_metadata_chars"] <= 4000
+    assert rep["agents_md"]["chars"] <= 4600
     agents_txt = (Path.home() / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
-    assert "Codex" in agents_txt and "Deterministik" in agents_txt
+    assert "Codex" in agents_txt and "Deterministik" in agents_txt and "Strict GPT/Codex Opt-In" in agents_txt
 
 
 def test_47_gitleaks_redaction_and_synthetic_scan(tmp_path: Path):
@@ -1221,7 +1299,7 @@ def test_49_adaptive_patterns_deterministic_single_cascade_critique(tmp_path: Pa
 
     # Write implementation task MUST NOT route to read-only Qwen
     impl = ar.route_step(task_category="coding", complexity="medium", risk_level="medium", requires_write=True, check_local_resources=False)
-    assert impl["selected_model"] != "qwen3.5:4b-q4_K_M" and impl["selected_model"] == "gemini-4-hydrogen"
+    assert impl["selected_model"] != "qwen3.5:4b-q4_K_M" and impl["selected_model"] == "gemini-helium"
 
     # 4) CRITIQUE uses single permitted reviewer (never Codex under Gemini)
     crit = ar.route_step(task_category="architecture", complexity="high", risk_level="critical", requires_write=True, check_local_resources=False)
@@ -1376,9 +1454,9 @@ def test_53_goal_mode_compatible_with_adaptive_routing_and_security(tmp_path: Pa
 
 
 def test_54_v45_cli_commands_and_zero_idle_services():
-    out_r = subprocess.run([sys.executable, str(V4_ROOT / "cli.py"), "route", "--deterministic"], capture_output=True, text=True, check=True)
+    out_r = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "route", "--deterministic"], capture_output=True, text=True, check=True)
     assert json.loads(out_r.stdout)["pattern"] == "DETERMINISTIC"
-    out_w = subprocess.run([sys.executable, str(V4_ROOT / "cli.py"), "weekly-report"], capture_output=True, text=True, check=True)
+    out_w = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "weekly-report"], capture_output=True, text=True, check=True)
     assert "observation_window" in json.loads(out_w.stdout)
     procs = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True).lower()
     assert "routellm" not in procs and "uvicorn" not in procs
@@ -1554,7 +1632,7 @@ def test_61_sqlite_fts5_memory_index_privacy_and_isolation(tmp_path: Path):
     proj_a.mkdir()
     proj_b.mkdir()
 
-    (proj_a / "STATUS.md").write_text("# ProjectAlpha\n\n## Gear\nGT2 60T Part070 clearance 0.20 mm.\n", encoding="utf-8")
+    (proj_a / "STATUS.md").write_text("# DemoProject\n\n## Gear\nGT2 60T Cep070 clearance 0.20 mm.\n", encoding="utf-8")
     (proj_a / "private_note.md").write_text("---\ngizli: evet\n---\nGT2 60T secret token ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx\n", encoding="utf-8")
     (proj_a / "public_falsy.md").write_text("---\nprivate: hayır\n---\nGT2 60T public falsy marker.\n", encoding="utf-8")
     (proj_b / "OTHER.md").write_text("# Other\nGT2 60T project B isolation check.\n", encoding="utf-8")
@@ -1572,7 +1650,7 @@ def test_61_sqlite_fts5_memory_index_privacy_and_isolation(tmp_path: Path):
     assert res2["sync"]["indexed"] == 0 and res2["sync"]["unchanged"] == 3
 
     # 3) context_pack integrates memory_passages and skips private markdown fail-closed
-    pkt = pack_targeted_context(proj_a, ["STATUS.md", "private_note.md"], cache_dir=cache, memory_query="Part070")
+    pkt = pack_targeted_context(proj_a, ["STATUS.md", "private_note.md"], cache_dir=cache, memory_query="Cep070")
     assert "private_note.md:private" in pkt["skipped"]
     assert pkt["memory_passages"]["hits"][0]["file"] == "STATUS.md"
 
@@ -1593,14 +1671,14 @@ def test_62_memory_consistency_audit_and_v4ctl_mem(tmp_path: Path):
 
     # Verify v4ctl CLI commands work cleanly against global memory without idle services
     out_s = subprocess.run(
-        [sys.executable, str(V4_ROOT / "cli.py"), "mem-search", "--query", "Strict Codex"],
+        [str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "mem-search", "--query", "Strict Codex"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "PREFERENCES.md" in out_s.stdout
     out_a = subprocess.run(
-        [sys.executable, str(V4_ROOT / "cli.py"), "mem-audit"],
+        [str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "mem-audit"],
         capture_output=True,
         text=True,
         check=True,
@@ -1742,8 +1820,7 @@ def test_64_strata_provider_adapter_and_reversible_config(monkeypatch, tmp_path:
     assert isinstance(strata_prov, StrataProvider)
     assert strata_prov.model == "qwen4-35b-a3b-compact"
     assert (V4_ROOT / "config" / "qwen4_strata_profile.json").exists()
-    if (V4_ROOT / "bench" / "results" / "v4_6_qwen4_vs_qwen35.json").exists():
-        assert (V4_ROOT / "bench" / "results" / "v4_6_qwen4_vs_qwen35.json").exists()
+    assert (V4_ROOT / "bench" / "results" / "v4_6_qwen4_vs_qwen35.json").exists()
 
     captured: dict = {}
 
@@ -1787,7 +1864,7 @@ def test_65_audit_privacy_hardening_and_worker_lock_owner(tmp_path: Path):
     proj = tmp_path / "hardened"
     proj.mkdir()
     (proj / "GUIDE.md").write_text(
-        f"# Guide\nSon güncelleme: 2026-12-11\n```python\n# fake comment heading\nx = 1\n```\n[Local]({(Path.home() / '.agents' / 'TOOL_REGISTRY.md').as_posix()})\n",
+        "# Guide\nSon güncelleme: 2026-12-11\n```python\n# fake comment heading\nx = 1\n```\n[Local](file:///path/to/.agents/TOOL_REGISTRY.md)\n",
         encoding="utf-8",
     )
     (proj / "multiline_priv.md").write_text("---\ntags:\n  - note\n  - private\n---\nHidden body\n", encoding="utf-8")

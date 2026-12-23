@@ -4,6 +4,9 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
+import shlex
+import sqlite3
 import subprocess
 import time
 import urllib.request
@@ -306,3 +309,185 @@ def unload_if_unowned(endpoint: str, model: str, owner_id: str = "") -> tuple[bo
     except ResourceBusyError:
         owner_now = get_lock_owner() or {}
         return False, f"active_lock_owned_by:{owner_now.get('owner_id', 'unknown')}"
+
+
+def _list_opencode_processes_windows() -> list[dict[str, Any]]:
+    """Return running opencode* processes with PID, PPID, parent info, CommandLine, and WorkingSetMB."""
+    if os.name != "nt":
+        return []
+    ps = (
+        "$procs = Get-CimInstance Win32_Process -Filter \"Name LIKE 'opencode%'\"; "
+        "$procs | ForEach-Object { "
+        "$p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($_.ParentProcessId)\" -ErrorAction SilentlyContinue; "
+        "[PSCustomObject]@{Name=$_.Name;ProcessId=$_.ProcessId;ParentProcessId=$_.ParentProcessId;"
+        "CreationDate=if($_.CreationDate){$_.CreationDate.ToString('o')}else{''};"
+        "ParentName=if($p){$p.Name}else{''};ParentCmd=if($p){$p.CommandLine}else{''};"
+        "CommandLine=$_.CommandLine;WorkingSetSize=$_.WorkingSetSize} } | ConvertTo-Json -Compress"
+    )
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        creationflags=_NO_WINDOW,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    raw = json.loads(res.stdout)
+    items = raw if isinstance(raw, list) else [raw]
+    out: list[dict[str, Any]] = []
+    for it in items:
+        if isinstance(it, dict) and it.get("ProcessId"):
+            out.append({
+                "name": str(it.get("Name") or ""),
+                "pid": int(it["ProcessId"]),
+                "ppid": int(it.get("ParentProcessId") or 0),
+                "creation_date": str(it.get("CreationDate") or ""),
+                "parent_name": str(it.get("ParentName") or ""),
+                "parent_cmdline": str(it.get("ParentCmd") or ""),
+                "cmdline": str(it.get("CommandLine") or ""),
+                "ram_mb": round(float(it.get("WorkingSetSize") or 0) / (1024 * 1024), 1),
+            })
+    return out
+
+
+def has_active_opencode_t3_run(t3_db_path: Path | None = None) -> bool:
+    """Fail-closed check: True if statev2.sqlite is missing/unreadable or shows an active OpenCode run."""
+    db = t3_db_path or (Path.home() / ".t3" / "userdata" / "statev2.sqlite")
+    if not db.exists():
+        return True
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2.0)
+        try:
+            runs_row = conn.execute(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_runs "
+                "WHERE (provider_instance_id = 'opencode' OR provider = 'opencode') "
+                "AND status IN ('running', 'pending', 'queued')"
+            ).fetchone()
+            return bool(runs_row and runs_row[0] > 0)
+        finally:
+            conn.close()
+    except Exception:
+        return True
+
+
+def is_t3_managed_opencode_server(proc: dict[str, Any]) -> bool:
+    """Strictly match headless `opencode.exe serve --hostname=127.0.0.1 --port=<N>` owned by T3 Code."""
+    name = str(proc.get("name") or "").lower()
+    if name not in ("opencode.exe", "opencode"):
+        return False
+    parent_name = str(proc.get("parent_name") or "").lower()
+    parent_cmd = str(proc.get("parent_cmdline") or "").lower()
+    t3_parent = ("t3 code" in parent_name) or ("t3code" in parent_cmd) or ("server.asar" in parent_cmd)
+    if not t3_parent:
+        return False
+    try:
+        tokens = shlex.split(str(proc.get("cmdline") or ""), posix=False)
+    except ValueError:
+        return False
+    if len(tokens) < 4:
+        return False
+    exe_name = Path(tokens[0].strip('"')).name.lower()
+    if exe_name not in ("opencode.exe", "opencode") or tokens[1].lower() != "serve":
+        return False
+    flags = [t.strip('"').lower() for t in tokens[2:]]
+    has_host = "--hostname=127.0.0.1" in flags
+    has_port = any(re.fullmatch(r"--port=\d{2,5}", f) for f in flags)
+    return has_host and has_port
+
+
+def cleanup_idle_opencode_processes(
+    t3_db_path: Path | None = None,
+    dry_run: bool = False,
+    process_lister: Any = None,
+    active_checker: Any = None,
+    killer: Any = None,
+) -> dict[str, Any]:
+    """Safely terminate idle T3-managed OpenCode server trees without touching user TUI or active runs."""
+    lister = process_lister or _list_opencode_processes_windows
+    checker = active_checker or (lambda: has_active_opencode_t3_run(t3_db_path))
+    procs = lister()
+    active_run = bool(checker())
+    candidates: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    terminated: list[int] = []
+    failed_pids: list[int] = []
+
+    for p in procs:
+        if not is_t3_managed_opencode_server(p):
+            skipped.append({"pid": p.get("pid"), "name": p.get("name"), "reason": "not_t3_managed_serve"})
+            continue
+        if active_run:
+            skipped.append({"pid": p.get("pid"), "name": p.get("name"), "reason": "active_opencode_run_detected"})
+            continue
+        candidates.append(p)
+        if not dry_run:
+            # Re-verify active run and PID identity (PID reuse guard) immediately before kill
+            if checker():
+                active_run = True
+                skipped.append({"pid": p.get("pid"), "name": p.get("name"), "reason": "active_opencode_run_started_before_kill"})
+                continue
+            pid = int(p["pid"])
+            live_matches = [lp for lp in lister() if int(lp.get("pid") or 0) == pid]
+            if not live_matches:
+                skipped.append({"pid": pid, "name": p.get("name"), "reason": "pid_already_exited"})
+                continue
+            if process_lister is None and (not p.get("creation_date") or not live_matches[0].get("creation_date")):
+                skipped.append({"pid": pid, "name": p.get("name"), "reason": "missing_creation_date"})
+                continue
+            if p.get("creation_date") and live_matches[0].get("creation_date") != p.get("creation_date"):
+                skipped.append({"pid": pid, "name": p.get("name"), "reason": "pid_reused_creation_date_mismatch"})
+                continue
+            if not is_t3_managed_opencode_server(live_matches[0]):
+                skipped.append({"pid": pid, "name": p.get("name"), "reason": "pid_reused_identity_mismatch"})
+                continue
+            if killer is not None:
+                ok_kill = bool(killer(pid))
+            elif os.name == "nt":
+                # Graceful tree close first, verify exit, force only if still alive after brief wait
+                try:
+                    subprocess.run(
+                        ["taskkill", "/T", "/PID", str(pid)],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        creationflags=_NO_WINDOW,
+                    )
+                except subprocess.TimeoutExpired:
+                    pass
+                if not _pid_alive(pid):
+                    ok_kill = True
+                else:
+                    time.sleep(0.5)
+                    if not _pid_alive(pid):
+                        ok_kill = True
+                    else:
+                        try:
+                            res_f = subprocess.run(
+                                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                                capture_output=True,
+                                text=True,
+                                timeout=8,
+                                creationflags=_NO_WINDOW,
+                            )
+                            ok_kill = res_f.returncode == 0 or not _pid_alive(pid)
+                        except subprocess.TimeoutExpired:
+                            ok_kill = not _pid_alive(pid)
+            else:
+                ok_kill = False
+            if ok_kill:
+                terminated.append(pid)
+            else:
+                failed_pids.append(pid)
+
+    return {
+        "ok": len(failed_pids) == 0,
+        "dry_run": dry_run,
+        "active_run_detected": active_run,
+        "checked_count": len(procs),
+        "candidates": candidates,
+        "terminated_pids": terminated,
+        "failed_pids": failed_pids,
+        "skipped": skipped,
+        "estimated_freed_mb": round(sum(float(c.get("ram_mb") or 0.0) for c in candidates if dry_run or int(c["pid"]) in terminated), 1),
+    }

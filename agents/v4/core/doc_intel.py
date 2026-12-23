@@ -10,7 +10,8 @@ from typing import Any
 from .memory_index import is_private_markdown
 from .sandbox import SandboxViolation, resolve_safe_read_path, sha256_short
 
-CODEX_PYTHON = Path(sys.executable)
+_CODEX_PY_CANDIDATE = Path.home() / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "python" / "python.exe"
+CODEX_PYTHON = _CODEX_PY_CANDIDATE if _CODEX_PY_CANDIDATE.exists() else Path(sys.executable)
 PDFTOTEXT_EXE = Path(r"C:\Program Files\Git\ucrt64\bin\pdftotext.exe")
 EXTRACTOR_VERSION = 1
 

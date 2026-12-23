@@ -6,13 +6,14 @@ Bu dosya yerel makinenizde kurulu olan CLI araçlarını, Python ortamlarını, 
 
 | Araç | Amaç | Kurulum / Durum |
 |---|---|---|
-| `v4ctl` (`~/.agents/bin/v4ctl.cmd`) | Global AI Workspace V4 kontrol CLI (`status`, `route`, `mem-search`, `mem-audit`, `sec-gitleaks`, `sec-osv`) | `setup.ps1` ile otomatik kurulur |
+| `v4ctl` (`~/.agents/bin/v4ctl.cmd`) | Global AI Workspace V4 kontrol CLI (`status`, `route`, `gate`, `test-select`, `mem-search`, `mem-audit`, `sec-gitleaks`, `sec-osv`) | `setup.ps1` ile otomatik kurulur |
 | `ruff` | Hızlı Python lint / format kontrolü | `setup.ps1` ile venv'e ve `~/.agents/bin/` içine kurulur |
 | `pytest` | Python birim ve kabul testi koşucusu | `setup.ps1` ile `~/.agents/venvs/sci-eng` içine kurulur |
 | `ast-grep` | Yapısal AST kod arama ve refactoring | `setup.ps1` (`winget`) ile opsiyonel |
 | `gitleaks` | Gizli bilgi / API anahtarı taraması (`--redact`) | `setup.ps1` (`winget`) ile opsiyonel |
 | `osv-scanner` | Bağımlılık CVE güvenlik taraması | `setup.ps1` (`winget`) ile opsiyonel |
-| `rtk` *(opsiyonel)* | Uzun CLI/log/git çıktılarını sıkıştırarak token tasarrufu | Manuel: `~/.agents/bin/rtk.exe` |
+| `rtk` *(opsiyonel)* | Uzun CLI/log/git çıktılarını sıkıştırarak token tasarrufu | Manuel: `~/.agents/bin/rtk.exe` (`v1.4.0+`) |
+| `ripwire` *(opsiyonel)* | Çok-dilli sıfır-bağımlılıklı blast-radius / `--callers` / `v4ctl test-select` hızlandırıcı | Manuel: `~/.agents/bin/ripwire.exe` (`v0.7.3+`) |
 
 ## 2. MCP Sunucuları ve Ajan Sağlayıcıları (T3 Code / Codex / Antigravity)
 

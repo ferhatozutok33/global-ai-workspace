@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from .code_intel import lookup_symbol, structural_search
-from .memory_index import is_private_markdown
+from .doc_intel import extract_document
+from .memory_index import is_private_markdown, search_memory_passages
 from .sandbox import (
     SKIP_DIRS,
     SandboxViolation,
@@ -33,7 +34,38 @@ class ToolDispatcher:
         self.allowed_tools = set(allowed_tools)
         self.security_cfg = security_cfg
         self._read_cache: dict[tuple[str, int, int], str] = {}
+        self.observed_reads: dict[str, list[tuple[int, int]]] = {}
+        self.observed_files: set[str] = set()
+        self.observed_tools: list[str] = []
         self.max_tool_chars = int(security_cfg.get("max_tool_output_chars", 16000))
+
+    @staticmethod
+    def _norm_rel(rel_path: str) -> str:
+        norm = rel_path.replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        return norm
+
+    def record_observed(self, rel_path: str, start_line: int = 1, end_line: int = 1) -> None:
+        norm = self._norm_rel(rel_path)
+        self.observed_files.add(norm)
+        self.observed_reads.setdefault(norm, []).append((start_line, end_line))
+
+    def get_coverage_summary(self, target_files: list[str] | None = None) -> dict[str, Any]:
+        targets = [self._norm_rel(f) for f in (target_files or []) if f]
+        if targets:
+            covered = [f for f in targets if f in self.observed_files]
+            ratio = round(len(covered) / len(targets), 3)
+        else:
+            covered = sorted(self.observed_files)
+            ratio = 1.0 if covered else 0.0
+        return {
+            "observed_files": sorted(self.observed_files),
+            "target_files_total": len(targets),
+            "target_files_observed": len(covered),
+            "coverage_ratio": ratio,
+            "tools_used": list(self.observed_tools),
+        }
 
     def schemas(self) -> list[dict[str, Any]]:
         """Return Ollama-compatible tool definitions filtered by profile allowlist."""
@@ -176,6 +208,33 @@ class ToolDispatcher:
                     "parameters": {"type": "object", "properties": {}},
                 },
             },
+            "read_document": {
+                "type": "function",
+                "function": {
+                    "name": "read_document",
+                    "description": "Extract structured text/tables from PDF, DOCX, XLSX, MD, TXT, CSV, or JSON with SHA-256 caching.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                        "required": ["path"],
+                    },
+                },
+            },
+            "search_memory": {
+                "type": "function",
+                "function": {
+                    "name": "search_memory",
+                    "description": "Search Markdown memory passages using on-demand FTS5 index (private notes excluded).",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "limit": {"type": "integer", "default": 5},
+                        },
+                        "required": ["query"],
+                    },
+                },
+            },
         }
         has_git = (self.project_root / ".git").exists()
         return [
@@ -192,6 +251,7 @@ class ToolDispatcher:
             fn = getattr(self, f"_tool_{name}", None)
             if fn is None:
                 return {"ok": False, "error": f"Unknown tool: {name}"}
+            self.observed_tools.append(name)
             return {"ok": True, "result": fn(args or {})}
         except SandboxViolation as exc:
             return {"ok": False, "error": f"SANDBOX_BLOCKED: {exc}"}
@@ -240,6 +300,7 @@ class ToolDispatcher:
             snippet += f"\n[TRUNCATED: showing lines {start}-{actual_end} of {len(lines)} total]"
         res = sanitize_untrusted_text(snippet, rel)
         self._read_cache[cache_key] = res
+        self.record_observed(rel, start, actual_end)
         return res
 
     def _tool_search_code(self, args: dict[str, Any]) -> str:
@@ -347,6 +408,27 @@ class ToolDispatcher:
         cache_file = self.reports_dir.parent / "state" / f"static_{self._cache_key()}.json"
         res = scan_python_candidates(self.project_root, cache_file)
         return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False), "ruff")
+
+    def _tool_read_document(self, args: dict[str, Any]) -> str:
+        rel = str(args["path"])
+        doc_cache = self.reports_dir.parent / "state" / "doc_cache"
+        res = extract_document(self.project_root, rel, cache_dir=doc_cache)
+        full_md = str(res.get("markdown") or "")
+        body = full_md[: self.max_tool_chars]
+        self.record_observed(rel, 1, max(1, len(body.splitlines())))
+        if len(full_md) > self.max_tool_chars:
+            body += "\n[TRUNCATED]"
+        return sanitize_untrusted_text(body, rel)
+
+    def _tool_search_memory(self, args: dict[str, Any]) -> str:
+        query = str(args["query"])
+        limit = max(1, min(int(args.get("limit", 5)), 10))
+        res = search_memory_passages(self.project_root, query, cache_dir=self.reports_dir.parent / "state", limit=limit)
+        for h in res.get("hits", []):
+            hit_path = h.get("file") or h.get("path")
+            if hit_path:
+                self.record_observed(str(hit_path), int(h.get("start_line") or 1), int(h.get("end_line") or 1))
+        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False), "memory_index")
 
     def write_report(self, filename: str, payload: dict[str, Any]) -> Path:
         """Write a structured JSON report only inside the designated reports_dir."""

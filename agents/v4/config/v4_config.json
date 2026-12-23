@@ -1,5 +1,5 @@
 {
-  "version": "4.2.0",
+  "version": "4.6.0",
   "provider": {
     "type": "ollama",
     "endpoint": "http://localhost:11434",
@@ -72,7 +72,7 @@
     "allow_unattended_cloud_calls": false
   },
   "routing": {
-    "default_supervisor": "codex",
+    "default_supervisor": "user_selected",
     "strict_codex_quota_preservation": true,
     "allow_background_codex_calls": false,
     "auto_fallback_to_codex": false

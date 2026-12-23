@@ -99,8 +99,28 @@ def audit_context_and_skills(
             if not (sk_file.parent / t_clean).exists():
                 broken_skill_links.append(f"{sk_file.parent.name}:{t_clean}")
 
+    # Detect repeated policy markers across global rules/skills without altering them.
+    policy_files: dict[str, str] = {"AGENTS.md": agents_text}
+    prefs_path = Path.home() / ".agents" / "memory" / "PREFERENCES.md"
+    if prefs_path.exists():
+        policy_files["PREFERENCES.md"] = prefs_path.read_text(encoding="utf-8")
+    for sk_file in sorted(skills_dir.glob("*/SKILL.md")):
+        policy_files[f"skill:{sk_file.parent.name}"] = sk_file.read_text(encoding="utf-8")
+    policy_markers = {
+        "strict_opt_in_exception": r"olağanüstü zor görsel tasarım",
+        "gpt_6_3_astra": r"gpt-6\.3-astra",
+        "max_concurrent_1": r"max_concurrent=1",
+        "no_paid_fallback": r"ücretli|paid fallback",
+    }
+    policy_duplication = {
+        label: sorted(name for name, content in policy_files.items() if re.search(pat, content, re.I))
+        for label, pat in policy_markers.items()
+    }
+    strict_opt_in_present = "Strict GPT/Codex Opt-In" in agents_text
+
     return {
         "agents_md": agents_stats,
+        "strict_opt_in_present": strict_opt_in_present,
         "tool_registry_chars": tool_reg_chars,
         "skill_count": len(skills_meta),
         "tier1_metadata_chars": tier1_chars,
@@ -111,6 +131,7 @@ def audit_context_and_skills(
         "high_collisions": collisions,
         "broken_skill_links": broken_skill_links,
         "stray_bak_files": stray_baks,
+        "policy_duplication": policy_duplication,
     }
 
 

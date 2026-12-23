@@ -64,11 +64,36 @@
       },
       "permission_boundaries": ["read_only_projects", "max_concurrent=1", "no_implementation_writes"]
     },
+    "gemini-helium": {
+      "provider": "antigravity",
+      "model": "gemini-helium",
+      "read_only": false,
+      "availability": "available",
+      "quota_status": "unknown",
+      "latency_tier": "cloud_fast",
+      "reasoning_param": "thought_level",
+      "supported_reasoning": ["low", "medium", "high", "xhigh"],
+      "default_reasoning": "medium",
+      "capabilities": {
+        "coding": "verified",
+        "debugging": "verified",
+        "math_reasoning": "estimated_good",
+        "engineering_analysis": "verified_routine",
+        "tool_calling": "verified",
+        "structured_output": "verified",
+        "vision": "estimated",
+        "long_context": "verified",
+        "read_only_analysis": "verified",
+        "implementation": "verified",
+        "review": "estimated_standard"
+      },
+      "permission_boundaries": ["active_subscription_only", "no_unattended_background"]
+    },
     "gemini-4-hydrogen": {
       "provider": "antigravity",
       "model": "gemini-4-hydrogen",
       "read_only": false,
-      "availability": "available",
+      "availability": "legacy_historical_only",
       "quota_status": "unknown",
       "latency_tier": "cloud_fast",
       "reasoning_param": "thought_level",
@@ -87,7 +112,7 @@
         "implementation": "verified",
         "review": "estimated_standard"
       },
-      "permission_boundaries": ["active_subscription_only", "no_unattended_background"]
+      "permission_boundaries": ["active_subscription_only", "no_unattended_background", "replaced_by_gemini_helium"]
     },
     "gemini-4-neon": {
       "provider": "antigravity",
@@ -163,7 +188,7 @@
         "implementation": "verified",
         "review": "verified"
       },
-      "permission_boundaries": ["strict_codex_quota_preservation", "forbidden_when_gemini_supervisor", "no_unattended_background"]
+      "permission_boundaries": ["strict_codex_quota_preservation", "forbidden_when_gemini_supervisor_except_astra_high_creative", "no_unattended_background"]
     }
   },
   "adaptive_reasoning_map": {
@@ -190,7 +215,7 @@
       "priority": 20,
       "match": {"complexity": ["trivial", "low"], "risk_level": ["low"]},
       "pattern": "SINGLE",
-      "primary": "active_supervisor_or_hydrogen",
+      "primary": "active_supervisor_or_helium",
       "escalation": null,
       "reviewer": null,
       "reasoning_tier": "low",
@@ -212,11 +237,11 @@
       "priority": 40,
       "match": {"requires_write": true, "complexity": ["medium"], "risk_level": ["low", "medium"]},
       "pattern": "SINGLE",
-      "primary": "gemini-4-hydrogen",
+      "primary": "gemini-helium",
       "escalation": "gemini-4-neon",
       "reviewer": null,
       "reasoning_tier": "medium",
-      "reason": "Implementation task bypasses read-only Qwen and routes directly to Hydrogen (escalate to Neon only on failure)"
+      "reason": "Implementation task bypasses read-only Qwen and routes directly to Helium Medium (escalate to Helium High / Neon only on failure or complexity)"
     },
     {
       "id": "R05_CRITICAL_CRITIQUE",

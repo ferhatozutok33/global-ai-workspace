@@ -37,7 +37,9 @@ def structural_search(project_root: Path, pattern: str, lang: str | None = None,
         return []
     out: list[dict[str, Any]] = []
     for it in items:
-        rel = Path(it.get("file", "")).as_posix().lstrip("./")
+        rel = Path(it.get("file", "")).as_posix()
+        while rel.startswith("./"):
+            rel = rel[2:]
         if not rel or is_secret_path(rel):
             continue
         try:

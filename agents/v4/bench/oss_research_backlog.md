@@ -19,7 +19,11 @@ Politika: Sürekli arka plan internet taraması, otomatik paket güncellemesi ve
 | `Aider-AI/aider` (`repomap.py`) | Apache-2.0 | Bütçeli yapısal kod haritası | **METHODOLOGY ADOPTED** | Tam `tree-sitter` çok-dilli kurulum **DEFER** |
 | `microsoft/LLMLingua` | MIT | Ağır ML prompt sıkıştırma | **REJECTED / DEFER** | 6 GB VRAM bütçesi nedeniyle ek model yüklenmez |
 | `rohitg00/agentmemory` / `cocoindex-code` | OSS | Sürekli vektör/AST indeksleyici | **REJECTED** | Sıfır idle daemon politikasına aykırı |
-| `avenoxai/avenoxbeyin` (`V3.25.1`) | MIT | FTS5 Markdown indeks, deterministik link/güncellik denetimi, fail-closed gizli not filtresi | **DEFER (18 Aralık Sonrası Yüksek Öncelik — Yalnız Metodoloji)** | Tam kurulum/hook/daemon reddedildi; yalnız 3 yöntem mevcut `context_pack.py` ve `memory_curator` içine uyarlanmak üzere aşağıdaki kısıtlarla backlog’a alındı |
+| `avenoxai/avenoxbeyin` (`V3.25.1`) | MIT | FTS5 Markdown indeks, deterministik link/güncellik denetimi, fail-closed gizli not filtresi | **IMPLEMENTED (`core/memory_index.py` + `worker.py`/`scheduler.py`/`cli.py`)** | Tam kurulum/hook/daemon reddedildi; 3 yöntem `core/memory_index.py` + `v4ctl mem-search|mem-audit` ve `context_pack.py` → `worker.py`/`scheduler.py`/`cli.py` runtime hattına bağlandı |
+| `redhat-et/ripwire` (`v0.7.3`) | Apache-2.0 | Çok-dilli sıfır-bağımlılıklı blast radius, `--for` görev merceği ve `--callers` analizi | **INSTALLED & VERIFIED (On-Demand CLI)** | `%USERPROFILE%/.agents/bin/ripwire.exe` (SHA-256 + Defender 0 tehdit); MCP/daemon kapalı, 0 idle süreç |
+| `steveyegge/beads` (`v1.4.2`) | MIT | Çok oturumlu görev bağımlılık grafı (DAG) | **DEFER (Methodology Candidate)** | İkinci tracker kurulmadı; gelecekte gerekirse hafif `depends_on`/`blocked_by` alanı olarak değerlendirilir |
+| `atlassian-labs/mcp-compressor` (`v0.40.5`) | Apache-2.0 | Çok tool'lu MCP şema sıkıştırma | **DEFER** | Hazır Windows binary yok; global MCP sayısı 2 ile sınırlı olduğundan şimdilik gereksiz |
+| `thu-nics/AKV` / `humanlayer` | OSS | Prefix-cache dostu prompt sıralaması | **METHODOLOGY ADOPTED** | `worker.py` `effective_prompt` sabit görev başa / değişken `context_pack` sona sırasıyla düzenlendi |
 | **CAD / FEM / Control / Visual Backlog** | — | Çoklu fizik/FEM (CalculiX/FEniCSx) veya FFmpeg/OpenCV video diff | **DEFER (Need-Based)** | Mevcut MATLAB + Fusion + `sci-eng` (`control`, `scipy`, `sympy`, `pint`, `uncertainties`) + Playwright yeterli; gerçek proje ihtiyacı doğana dek kurulmaz |
 
 ## 18 Aralık 2026 Sonrası Yüksek Öncelikli Hafıza/Context Backlog’u (`avenoxbeyin` Yöntem Adayları)
@@ -38,3 +42,32 @@ Politika: Sürekli arka plan internet taraması, otomatik paket güncellemesi ve
 
 - **Kapsam:** Oturum sonunda yapılandırılmış kısa sonuç kaydı, `04_Daily/` günlük çalışma özeti, gün boyunca öğrenilen **doğrulanmış** bilgilerin model çıkarımlarından ayrıştırılması, tekrarlanan/eski/çelişen kararların tespiti ve kaynak/kanıt bağlantılarının korunması (`context_pack.py`, `memory_index.py` ve `memory_curator` üzerine uyarlanacak).
 - **Yürütme kuralı:** Öncelikle deterministik Python yöntemleri (tarih/revizyon/link/hash denetimi) kullanılır; düşük riskli özetlemede yalnızca mevcut lokal Qwen (`max_concurrent=1`) değerlendirilir. Qwen'in doğrulanmamış çıkarımları asla otomatik kalıcı gerçek olarak kaydedilmez; `auto_mutation_enabled: false` ve mevcut kullanıcı/Supervisor onay kapısı korunur; gereksiz Codex veya Gemini çağrısı oluşturulmaz.
+
+## Faz A+B Kapanış & Ertelenen İşler Durumu (18 Aralık 2026)
+
+| Bileşen | Tamamlanan (IMPLEMENTED) | Ertelenen (DEFERRED — Phase 1+) |
+|---|---|---|
+| **FTS5 Bellek İndeksi** | `core/memory_index.py` + `v4ctl mem-search\|mem-audit` + `context_pack.py` → `worker.py`/`scheduler.py`/`cli.py` runtime bağlantısı kurulu ve testli | Oturum sonu günlük hafıza derleyicisi |
+| **Provider-Normalized Token Accounting** | `summarize_antigravity_transcript`, `summarize_codex_rollout`, `summarize_opencode_session` (`core/telemetry.py`) | Doğal review görevleri üzerinden kompakt closure bundle verimlilik ölçümü |
+| **Context Pack & Doc Intel** | Taşınabilir `Path.home()` yolları ve mevcut deterministic analiz araçları | Otomatik FTS5 pasaj enjeksiyonu ve gelişmiş doküman öğrenme döngüsü |
+| **Qwen Learning & Optimizasyon** | 7 günlük `COMPLETED` baseline (`auto_mutation_enabled: false`) ve Phase 1 runtime (`context_pack`, `doc_intel`, `memory_index`, `evidence/coverage`, `JSON parser` **IMPLEMENTED**; `enable_learning_hints: false` **DORMANT/GATED**) | Phase 2 ortak öğrenme döngüsü, Qwen4 / Inference Optimization V2 ve temiz sıralama-bağımsız A/B kanıtı sonrası öğrenme aktivasyonu |
+
+## Phase 2 Ortak Öğrenme Döngüsü Planı (Yeni Altyapı/Daemon Yok)
+
+- **Tek kanonik kaynak:** Doğrulanmış teknik bulgular, kararlar ve dersler proje Markdown'ında veya Obsidian `06_Lessons/` altında tek kanonik kayda bağlanır (kopyalama yok).
+- **Ortak giriş kaynakları:**
+  1. **Bulut ajanları (Antigravity Hydrogen/Neon, kullanıcı açık izniyle Codex/Astra):** Yalnız deterministik kanıtlı (`file:line`, test/ölçüm sonucu, proje + revizyon) doğrulanmış bulgular.
+  2. **DeepSeek Free High (`opencode/deepseek-v4.1-flash-free`):** Bağımsız `PASS`/`FAIL` denetim bulguları; doğrulandıktan sonra aynı kanonik kayda bağlanır, reddedilen/FP bulgular yalnızca negatif filtreye gider.
+  3. **Görsel deneyimler (`type: visual_lesson`):** Kullanıcı tercihi, ajan değerlendirmesi ve ölçülmüş performans ayrı alanlarda tutulur; projeye özgü tercihler otomatik global kurala dönüşmez.
+- **Kontrollü Qwen aktarımı (`qwen_learning.jsonl` / `feedback_memory.json`):** `enable_learning_hints: false` ve `auto_mutation_enabled: false` varsayılan kalır. Yalnız `VERIFIED`, genellenebilir, proje kapsamı uyumlu, holdout/overflow/rejected içermeyen ve kaynak kanıtlı kayıtlar `select_verified_learning_hints()` ile seçilir; aktivasyon için arm-sıralaması döndürülmüş, RAM-izole A/B holdout üzerinde anlamlı kalite/token kazanımı zorunludur.
+
+### Hermes Agent Araştırma Değerlendirmesi (`NousResearch/hermes-agent` — Phase 2A)
+
+| Mekanizma | Karar | Gerekçe / Uyarlama |
+|---|---|---|
+| **Bounded Curated Memory** (`MEMORY.md` ~2,200 char sınırı) | **ADAPTED** | `search_lessons()` içinde `max_lessons=3`, `max_total_chars=2200` ile tüm hafızanın prompt'a dolması önlendi |
+| **Declarative Memory vs FTS5 Full Recall** (`session_search`) | **ALREADY ALIGNED** | Kanonik Markdown (`06_Lessons/`) tek doğruluk kaynağı; SQLite FTS5 (`core/memory_index.py`) türetilmiş/yeniden oluşturulabilir indeks |
+| **Write Approval & Lifecycle Status** (`active`/`superseded`/`archived`) | **ADAPTED** | `verified=true` + `status=active` fail-closed filtre; `superseded`/`contradicted`/`deprecated`/`archived`/`unverified` dışlandı; `auto_mutation_enabled: false` korundu |
+| **Tam Hermes Agent kurulumu / gateway / cron daemon** | **REJECTED** | Sıfır idle daemon ve tek orkestrasyon politikasına aykırı |
+| **Otomatik `background_review` (her tur forked LLM)** | **REJECTED** | Token/kota israfı ve onay kapısı ihlali |
+| **Otomatik `skill_manage` / DSPy+GEPA mutasyonu** | **DEFERRED (Phase 2B+)** | İzole A/B holdout kanıtı ve açık kullanıcı onayı gerektirir |

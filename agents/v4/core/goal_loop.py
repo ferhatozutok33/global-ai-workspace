@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .resources import check_resources, unload_if_unowned
-from .routing import SupervisorRouter
+from .reviewer import ReviewCache, enforce_pre_execution_design_gate, max_severity_tier
+from .routing import AdaptiveRouter, SupervisorRouter
 
 MODE_DEFAULTS = {
     "FAST": {"iteration_budget": 3, "call_budget": 10, "time_budget_sec": 300},
@@ -407,10 +408,59 @@ class GoalRunner:
         resume: bool = False,
         allow_dirty_start: bool = False,
         stagnation_limit: int = 3,
+        design_review_context: dict[str, Any] | None = None,
+        review_cache: ReviewCache | None = None,
+        trusted_project_id: str | None = None,
     ) -> dict[str, Any]:
         """Run or resume a Goal Contract loop safely."""
         self.router.get_state()
         exec_ctx = GoalExecutionContext()
+
+        # Finding #8: DEEP mode floor can NEVER be downgraded by caller-supplied context.
+        eff_ctx: dict[str, Any] | None = None
+        if design_review_context is None:
+            if contract.mode == "DEEP":
+                eff_ctx = {
+                    "task_category": "architecture",
+                    "complexity": "high",
+                    "risk_level": "high",
+                    "requires_write": True,
+                    "architectural_change": True,
+                    "scope": list(contract.allowed_files),
+                    "execution_scope": list(contract.allowed_files),
+                }
+        elif isinstance(design_review_context, dict) and design_review_context:
+            eff_ctx = dict(design_review_context)
+            if contract.mode == "DEEP":
+                eff_ctx["complexity"] = max_severity_tier("high", str(eff_ctx.get("complexity", "low")))
+                eff_ctx["risk_level"] = max_severity_tier("high", str(eff_ctx.get("risk_level", "low")))
+                eff_ctx["requires_write"] = True
+                eff_ctx["architectural_change"] = True
+        else:
+            eff_ctx = design_review_context
+
+        if eff_ctx is not None:
+            active_cache = review_cache or ReviewCache(self.v4_root / "state" / "review_cache.json")
+            dr_check = enforce_pre_execution_design_gate(
+                AdaptiveRouter(self.router),
+                eff_ctx,
+                review_cache=active_cache,
+                trusted_project_id=str(trusted_project_id or project_root.name).strip(),
+                trusted_base_revision=_git_head(project_root) or None,
+                trusted_execution_scope=list(contract.allowed_files),
+            )
+            if not dr_check["allowed"]:
+                return {
+                    "status": "BLOCKED",
+                    "reason": "design_review_gate_blocked",
+                    "design_review": dr_check["design_review"],
+                    "design_review_gate": dr_check["gate"],
+                    "scope_delta": dr_check["scope_delta"],
+                    "attestation": dr_check.get("attestation"),
+                    "next_action": "Verify findings, record attested ReviewCache entry, revise plan if BLOCKING/HIGH confirmed, or complete required expert review before starting goal loop.",
+                }
+        else:
+            dr_check = None
 
         if not resume and _git_dirty(project_root) and not allow_dirty_start:
             return {
@@ -466,6 +516,10 @@ class GoalRunner:
                 "qwen_calls": 0,
                 "next_action": "Begin iteration 1",
             }
+            if dr_check is not None:
+                state["design_review"] = dr_check["design_review"]
+                state["design_review_gate"] = dr_check["gate"]
+                state["scope_delta"] = dr_check["scope_delta"]
             self.save_state(state)
             if base_eval.get("passed"):
                 state["status"] = "ACHIEVED"
