@@ -1,7 +1,5 @@
 import json
 import os
-import shutil
-import subprocess
 import sys
 
 RUFF_FALLBACK = os.path.expanduser("~/.agents/bin/ruff.exe")
@@ -49,6 +47,9 @@ def main() -> None:
         emit({})
         return
 
+    import shutil
+    import subprocess
+
     ruff_exe = shutil.which("ruff") or (
         RUFF_FALLBACK if os.path.isfile(RUFF_FALLBACK) else None
     )
@@ -56,15 +57,19 @@ def main() -> None:
         emit({})
         return
 
-    proc = subprocess.run(
-        [ruff_exe, "check", "--output-format=concise", "--no-fix", target_path],
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=8,
-    )
+    try:
+        proc = subprocess.run(
+            [ruff_exe, "check", "--output-format=concise", "--no-fix", target_path],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+        )
+    except subprocess.SubprocessError:
+        emit({})
+        return
 
     if proc.returncode != 1:
         emit({})
@@ -85,6 +90,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, ValueError, TypeError, UnicodeError):
         emit({})
     sys.exit(0)

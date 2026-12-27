@@ -80,6 +80,7 @@
   "security": {
     "read_only_projects": true,
     "allow_arbitrary_shell": false,
+    "max_tool_output_chars": 8000,
     "web_fetch_max_bytes": 32768,
     "allowed_web_domains": [
       "docs.python.org",

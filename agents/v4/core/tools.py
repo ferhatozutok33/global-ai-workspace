@@ -400,7 +400,7 @@ class ToolDispatcher:
 
     def _tool_structural_search(self, args: dict[str, Any]) -> str:
         hits = structural_search(self.project_root, str(args["pattern"]), args.get("lang"))
-        return sanitize_untrusted_text(json.dumps(hits, ensure_ascii=False), "ast-grep")
+        return sanitize_untrusted_text(json.dumps(hits, ensure_ascii=False, separators=(",", ":")), "ast-grep")
 
     def _cache_key(self) -> str:
         return project_cache_key(self.project_root)
@@ -408,12 +408,12 @@ class ToolDispatcher:
     def _tool_symbol_lookup(self, args: dict[str, Any]) -> str:
         cache_file = self.reports_dir.parent / "state" / f"sym_{self._cache_key()}.json"
         res = lookup_symbol(self.project_root, cache_file, str(args["symbol"]))
-        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False), "symbol_lookup")
+        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False, separators=(",", ":")), "symbol_lookup")
 
     def _tool_read_static_candidates(self, args: dict[str, Any]) -> str:
         cache_file = self.reports_dir.parent / "state" / f"static_{self._cache_key()}.json"
         res = scan_python_candidates(self.project_root, cache_file)
-        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False), "ruff")
+        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False, separators=(",", ":")), "ruff")
 
     def _tool_read_document(self, args: dict[str, Any]) -> str:
         rel = str(args["path"])

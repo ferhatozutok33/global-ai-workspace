@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python hooks/post_edit_ruff.py",
+            "command": "python -S -I hooks/post_edit_ruff.py",
             "timeout": 10
           }
         ]

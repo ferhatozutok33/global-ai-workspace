@@ -661,7 +661,12 @@ def run_worker_task(
                             tres = dispatcher.call(tname, targs)
                             if tres.get("ok"):
                                 tool_calls_ok += 1
-                            messages.append({"role": "tool", "content": json.dumps(tres, ensure_ascii=False)})
+                            tool_content = (
+                                tres["result"]
+                                if tres.get("ok") and isinstance(tres.get("result"), str)
+                                else json.dumps(tres, ensure_ascii=False, separators=(",", ":"))
+                            )
+                            messages.append({"role": "tool", "content": tool_content})
 
                     # Direct JSON fast-path: skip redundant extra LLM pass if output already matches schema
                     raw_content = resp.get("message", {}).get("content", "")

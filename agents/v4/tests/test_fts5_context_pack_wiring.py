@@ -351,3 +351,36 @@ def test_compact_schema_hint_enables_first_try_json_and_full_budget(tmp_path):
     assert res["metrics"]["model_calls"] == 1
     assert res["metrics"]["evidence_valid"] is True
     assert res["metrics"]["evidence_checked_items"] == 1
+
+
+def test_tool_string_results_pass_unescaped_without_json_wrapper(tmp_path):
+    cfg = _base_cfg()
+    cfg["provider"]["max_tool_steps"] = 2
+    (tmp_path / "sample.py").write_text('msg = "hello\\nworld"\n', encoding="utf-8")
+    seen_tool_msgs = []
+
+    class Provider:
+        def chat(self, messages, **kwargs):
+            if messages[-1]["role"] == "tool":
+                seen_tool_msgs.append(messages[-1]["content"])
+                return {"message": {"content": '{"summary":"ok"}'}}
+            return {"message": {"tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "sample.py"}}}]}}
+
+    profile = {"name": "doc_auditor", "role": "audit", "allowed_tools": ["read_file"]}
+    sup = SupervisorRouter(tmp_path / "sup.json", cfg, t3_db_path=None)
+    sup.set_supervisor("gemini-helium")
+    res = run_worker_task(
+        cfg,
+        profile,
+        tmp_path,
+        tmp_path / "reports",
+        "Read sample.py",
+        provider=Provider(),
+        router=AdaptiveRouter(sup, health_tracker=None),
+        review_cache=ReviewCache(tmp_path / "rc.json"),
+        trusted_project_id="proj",
+    )
+    assert res["status"] == "COMPLETED"
+    assert len(seen_tool_msgs) == 1
+    assert not seen_tool_msgs[0].startswith('{"ok":')
+    assert '1: msg = "hello\\nworld"' in seen_tool_msgs[0]

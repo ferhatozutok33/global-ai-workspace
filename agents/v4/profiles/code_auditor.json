@@ -46,6 +46,9 @@
             "file_path": {
               "type": "string"
             },
+            "line_range": {
+              "type": "string"
+            },
             "note": {
               "type": "string"
             }
