@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import http.client
 import json
 import os
 import re
@@ -157,11 +158,33 @@ def get_gpu_status() -> dict[str, Any]:
         return {"available": False, "error": str(exc), "compute_apps": [], "ollama_vram_mb": 0, "external_vram_mb": 0}
 
 
+def _resident_model_mb(provider: dict[str, Any]) -> int:
+    """WDDM may omit per-process usage. Credit only the intended local model."""
+    if not provider.get("model"):
+        return 0
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=0.5)
+    try:
+        conn.request("GET", "/api/ps")
+        response = conn.getresponse()
+        if response.status != 200:
+            return 0
+        models = json.loads(response.read(262144))["models"]
+        for item in models:
+            if item.get("model", item.get("name")) == provider["model"]:
+                return max(0, int(item["size_vram"]) // (1024 * 1024))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return 0
+    finally:
+        conn.close()
+    return 0
+
+
 def check_resources(
     cfg: dict[str, Any],
     autonomous: bool = False,
     mid_run: bool = False,
     ignore_idle: bool = False,
+    for_inference: bool = True,
 ) -> dict[str, Any]:
     """Evaluate laptop resources with start/mid-run hysteresis so thresholds don't thrash."""
     res_cfg = cfg.get("resources", {})
@@ -198,6 +221,15 @@ def check_resources(
         reasons.append(f"blocked_app:{','.join(blocked_apps)}")
 
     if gpu.get("available"):
+        provider = cfg.get("provider", {})
+        minimum = int(res_cfg.get("min_free_vram_mb", 0))
+        free = gpu.get("free_vram_mb")
+        if (for_inference and not mid_run and isinstance(free, int) and free < minimum
+                and provider.get("type") == "ollama"
+                and provider.get("endpoint", "").rstrip("/") in {"http://localhost:11434", "http://127.0.0.1:11434"}):
+            resident = _resident_model_mb(provider)
+            if free + resident < minimum:
+                reasons.append(f"low_vram:{free}MB+{resident}MB<{minimum}MB")
         max_temp = int(res_cfg.get("max_gpu_temp_c", 80))
         if gpu["temp_c"] >= max_temp:
             reasons.append(f"high_gpu_temp:{gpu['temp_c']}C>={max_temp}C")

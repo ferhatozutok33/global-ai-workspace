@@ -479,7 +479,8 @@ def test_23_context_overflow_and_mid_run_guard(monkeypatch, tmp_path: Path):
     # Mid-run resource guard pauses autonomous task cleanly
     calls = {"n": 0}
 
-    def _fake_check(c, autonomous=False, mid_run=False, ignore_idle=False):
+    def _fake_check(c, autonomous=False, mid_run=False, ignore_idle=False, for_inference=True):
+        assert mid_run or not for_inference
         calls["n"] += 1
         if autonomous and mid_run:
             return {"ok": False, "reasons": ["low_ram:1400MB<1536MB"]}
@@ -845,7 +846,11 @@ def test_34_goal_resource_guard_and_skill_presence(monkeypatch, tmp_path: Path):
     repo = tmp_path / "proj"
     _init_temp_git_repo(repo, {"a.txt": "1\n"})
     runner = GoalRunner(tmp_path / "v4_state", _load_cfg())
-    monkeypatch.setattr(gl, "check_resources", lambda _c, autonomous=False: {"ok": False, "reasons": ["high_gpu_temp:81C>=80C"]})
+    def hot_gpu(_c, autonomous=False, for_inference=True):
+        assert not for_inference
+        return {"ok": False, "reasons": ["high_gpu_temp:81C>=80C"]}
+
+    monkeypatch.setattr(gl, "check_resources", hot_gpu)
     contract = GoalContract(
         goal_id="res-blk", mode="FAST", objective="Guard", scope="a.txt",
         reference_inputs=[], functional_requirements=[], acceptance_criteria={"x": 1},

@@ -28,3 +28,5 @@ Bu dosya yerel makinenizde kurulu olan CLI araçlarını, Python ortamlarını, 
 
 - **Lokal LLM (Ollama — Opsiyonel):** Lokal salt okunur triage/deney için Ollama kurulabilir (`~/.agents/v4/config/v4_config.json` içinden model adı düzenlenir). Ağır lokal modellerden önce boş RAM ve GPU VRAM'i kontrol edin.
 - **Yaratıcı / Mühendislik Araçları (Opsiyonel):** FFmpeg, Remotion, Blender, CAD veya oyun motorları proje bazlı ve ihtiyaç anında kullanılır; sürekli arka plan daemon'ı kurulmaz.
+
+**Çıktı doğruluğu.** Antigravity `PreToolUse` yalnız tanınan tekil etkileşimli komutları RTK’ye yollar. Makine formatı, patch, JSON, yönlendirme, zincir veya kesin kanıt için ham komut kullan. Özet tüm değişiklikleri kanıtlamaz. V4 son iki araç turunu korur. `OBSERVATION_MASKED` görürsen gerekli dosya ve satırları yeniden iste. Bellek eşleşmesi yalnız eksiksiz, aynı revizyonda elenir. Yerel Ollama başlangıcında düşük boş VRAM varsa yalnız aynı modelin `/api/ps` üzerinden doğrulanan belleği hesaba katılır.

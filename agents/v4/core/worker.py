@@ -216,6 +216,36 @@ def _compact_schema_hint(schema: dict[str, Any]) -> str:
     return json.dumps(_shape(schema), ensure_ascii=False, separators=(",", ":"))
 
 
+MASK_MIN_CHARS = 600
+
+
+def _mask_stale_tool_observations(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent_tool_msgs: int = 2,
+    min_chars: int = MASK_MIN_CHARS,
+) -> list[dict[str, Any]]:
+    """Observation masking (JetBrains 2025/2026): replace older bulky tool outputs with compact pointers."""
+    # One assistant response can request several tools. Never hide a result before first delivery.
+    starts = [i for i, m in enumerate(messages) if m.get("role") == "tool"
+              and (i == 0 or messages[i - 1].get("role") != "tool")]
+    if len(starts) <= keep_recent_tool_msgs:
+        return messages
+    cutoff = starts[-keep_recent_tool_msgs]
+    masked: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        if idx < cutoff and msg.get("role") == "tool":
+            content = str(msg.get("content") or "")
+            if len(content) >= min_chars:
+                masked.append({
+                    **msg,
+                    "content": f"[OBSERVATION_MASKED step={idx} chars={len(content)}; repeat tool for details]",
+                })
+                continue
+        masked.append(msg)
+    return masked
+
+
 def _try_parse_json(raw: str) -> Any | None:
     s = (raw or "").strip()
     if not s:
@@ -490,7 +520,13 @@ def run_worker_task(
             "decision_gate": dg,
         }
 
-    res_status = check_resources(cfg, autonomous=autonomous, mid_run=False, ignore_idle=ignore_idle)
+    if cancel_check and cancel_check():
+        return {"status": "CANCELLED", "metrics": {"model_calls": 0}, "escalate": True,
+                "escalation_reason": "cancelled_by_caller"}
+    res_status = check_resources(
+        cfg, autonomous=autonomous, mid_run=False, ignore_idle=ignore_idle,
+        for_inference=provider is None and backend in (None, "ollama"),
+    )
     if not res_status["ok"]:
         return {
             "status": "BLOCKED",
@@ -553,13 +589,27 @@ def run_worker_task(
             "total_chars": packed["total_chars"],
             "skipped": packed["skipped"],
             "memory_passages": mem_hits,
+            "memory_passages_sent": mem_hits,
             "verified_lessons": les_hits,
         }
         # Keep evidence and provenance. Index maintenance includes local absolute paths.
         packet = {k: packed[k] for k in ("sections", "symbols", "repo_map") if packed.get(k)}
+        full_section_files = {
+            (_norm_rel_path(str(s.get("file", ""))), s["sha"])
+            for s in packed.get("sections", [])
+            if isinstance(s, dict) and s.get("sha") and not s.get("truncated")
+        }
         for key in ("memory_passages", "verified_lessons"):
             if packed.get(key):
-                packet[key] = {k: v for k, v in packed[key].items() if k != "sync"}
+                sub = {k: v for k, v in packed[key].items() if k != "sync"}
+                if key == "memory_passages" and full_section_files and isinstance(sub.get("hits"), list):
+                    sub["hits"] = [
+                        h for h in sub["hits"]
+                        if (_norm_rel_path(str(h.get("file") or h.get("path") or "")), h.get("sha256"))
+                        not in full_section_files
+                    ]
+                    packed_meta["memory_passages_sent"] = len(sub["hits"])
+                packet[key] = sub
         packet_json = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
         framed = sanitize_untrusted_text(packet_json, "context_pack")
         packed_meta["packet_chars"] = len(framed)
@@ -620,8 +670,9 @@ def run_worker_task(
                                 return {"status": "PAUSED", "metrics": usage(), "escalate": False, "escalation_reason": f"mid_run_guard:{','.join(mid['reasons'])}"}
                         retry_count = attempt
                         model_calls += 1
+                        outbound_messages = _mask_stale_tool_observations(messages)
                         resp = prov.chat(
-                            messages=messages,
+                            messages=outbound_messages,
                             tools=dispatcher.schemas() or None,
                             response_schema=None,
                             num_ctx=num_ctx,
@@ -647,6 +698,14 @@ def run_worker_task(
                         tcalls = msg.get("tool_calls") or []
                         if not tcalls:
                             break
+                        # The prior batch and this new batch will both remain visible.
+                        previous = {m["content"] for m in messages
+                                    if m.get("role") == "tool" and len(m["content"]) < MASK_MIN_CHARS}
+                        for item in reversed(messages):
+                            if item.get("role") != "tool":
+                                break
+                            previous.add(item["content"])
+                        dispatcher.retain_visible_reads(previous)
                         messages.append(msg)
                         for tc in tcalls:
                             tool_calls_total += 1

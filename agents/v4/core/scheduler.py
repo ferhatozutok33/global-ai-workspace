@@ -95,7 +95,7 @@ def run_scheduler_cycle(
     if autonomous and not cfg.get("scheduler", {}).get("autonomous_enabled", False):
         return {"ok": False, "paused": True, "reasons": ["autonomous_disabled_by_config"], "planned": []}
 
-    res = check_resources(cfg, autonomous=autonomous, mid_run=False, ignore_idle=ignore_idle)
+    res = check_resources(cfg, autonomous=autonomous, mid_run=False, ignore_idle=ignore_idle, for_inference=not dry_run)
     if not res["ok"]:
         return {"ok": False, "paused": True, "reasons": res["reasons"], "planned": []}
 

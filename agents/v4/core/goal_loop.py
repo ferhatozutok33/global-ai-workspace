@@ -548,7 +548,7 @@ class GoalRunner:
                 state["status"] = "STOPPED"
                 break
 
-            res = check_resources(self.cfg, autonomous=False)
+            res = check_resources(self.cfg, autonomous=False, for_inference=False)
             if not res["ok"]:
                 state["status"] = "BLOCKED"
                 state["next_action"] = f"Resource guard blocked: {res['reasons']}"

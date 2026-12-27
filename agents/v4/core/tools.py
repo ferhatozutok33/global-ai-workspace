@@ -35,7 +35,7 @@ class ToolDispatcher:
         self.reports_dir = Path(os.path.realpath(reports_dir))
         self.allowed_tools = set(allowed_tools)
         self.security_cfg = security_cfg
-        self._read_cache: dict[tuple[str, int, int], str] = {}
+        self._read_cache: dict[tuple[str, int, int], tuple[str, str]] = {}
         self.observed_reads: dict[str, list[tuple[int, int]]] = {}
         self.observed_files: set[str] = set()
         self.observed_tools: list[str] = []
@@ -280,6 +280,10 @@ class ToolDispatcher:
                     return out
         return out
 
+    def retain_visible_reads(self, visible: set[str]) -> None:
+        """Suppress a repeated read only if its evidence survives the next tool turn."""
+        self._read_cache = {k: pair for k, pair in self._read_cache.items() if pair[1] in visible}
+
     def _tool_read_file(self, args: dict[str, Any]) -> str:
         rel = str(args["path"])
         target = resolve_safe_read_path(self.project_root, rel)
@@ -291,7 +295,7 @@ class ToolDispatcher:
         raw_text = data.decode("utf-8", errors="replace")
         if target.suffix.lower() == ".md" and is_private_markdown(raw_text, rel):
             raise SandboxViolation(f"Private/gizli markdown note blocked: {rel}")
-        if self._read_cache.get(cache_key) == digest:
+        if cache_key in self._read_cache and self._read_cache[cache_key][0] == digest:
             return f"[CACHED_SAME_TASK source={rel} lines={start}-{end}; already provided earlier]"
         lines = raw_text.splitlines()
         actual_end = min(end, len(lines))
@@ -304,7 +308,7 @@ class ToolDispatcher:
         elif actual_end < len(lines):
             snippet += f"\n[TRUNCATED: showing lines {start}-{actual_end} of {len(lines)} total]"
         res = sanitize_untrusted_text(snippet, rel)
-        self._read_cache[cache_key] = digest
+        self._read_cache[cache_key] = (digest, res)
         if actual_end >= start:
             self.record_observed(rel, start, actual_end)
         return res

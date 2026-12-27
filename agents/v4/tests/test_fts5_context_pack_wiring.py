@@ -384,3 +384,170 @@ def test_tool_string_results_pass_unescaped_without_json_wrapper(tmp_path):
     assert len(seen_tool_msgs) == 1
     assert not seen_tool_msgs[0].startswith('{"ok":')
     assert '1: msg = "hello\\nworld"' in seen_tool_msgs[0]
+
+
+def test_observation_masking_trims_older_bulky_tool_outputs(tmp_path):
+    cfg = _base_cfg()
+    cfg["provider"]["max_tool_steps"] = 4
+    for i in range(1, 4):
+        (tmp_path / f"f{i}.py").write_text(f"val_{i} = " + ("x" * 700) + "\n", encoding="utf-8")
+
+    observed_tool_snapshots = []
+
+    class Provider:
+        def __init__(self):
+            self.step = 0
+
+        def chat(self, messages, **kwargs):
+            self.step += 1
+            observed_tool_snapshots.append([m["content"] for m in messages if m.get("role") == "tool"])
+            if self.step <= 3:
+                return {"message": {"role": "assistant", "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": f"f{self.step}.py"}}}]}}
+            return {"message": {"role": "assistant", "content": '{"summary":"done"}'}}
+
+    profile = {"name": "doc_auditor", "role": "audit", "allowed_tools": ["read_file"]}
+    sup = SupervisorRouter(tmp_path / "sup.json", cfg, t3_db_path=None)
+    sup.set_supervisor("gemini-helium")
+    res = run_worker_task(
+        cfg,
+        profile,
+        tmp_path,
+        tmp_path / "reports",
+        "Inspect f1, f2, f3",
+        provider=Provider(),
+        router=AdaptiveRouter(sup, health_tracker=None),
+        review_cache=ReviewCache(tmp_path / "rc.json"),
+        trusted_project_id="proj",
+    )
+    assert res["status"] == "COMPLETED"
+    final_tools = observed_tool_snapshots[-1]
+    assert len(final_tools) == 3
+    assert final_tools[0].startswith("[OBSERVATION_MASKED ")
+    assert "val_2 =" in final_tools[1]
+    assert "val_3 =" in final_tools[2]
+
+
+def test_worker_prompt_deduplicates_memory_hits_already_in_full_sections(tmp_path):
+    cfg = _base_cfg()
+    (tmp_path / "STATUS.md").write_text("# Status\nUniqueRadarToken42 calibration complete.\n", encoding="utf-8")
+    (tmp_path / "OTHER.md").write_text("# Other\nUniqueRadarToken42 secondary note.\n", encoding="utf-8")
+    seen_user = {}
+
+    class Provider:
+        def chat(self, messages, **kwargs):
+            seen_user["content"] = messages[1]["content"]
+            return {"message": {"role": "assistant", "content": '{"summary":"ok"}'}}
+
+    profile = {"name": "doc_auditor", "role": "audit", "allowed_tools": []}
+    sup = SupervisorRouter(tmp_path / "sup.json", cfg, t3_db_path=None)
+    sup.set_supervisor("gemini-helium")
+    res = run_worker_task(
+        cfg,
+        profile,
+        tmp_path,
+        tmp_path / "reports",
+        "Check UniqueRadarToken42",
+        provider=Provider(),
+        context_files=["STATUS.md"],
+        memory_query="UniqueRadarToken42",
+        router=AdaptiveRouter(sup, health_tracker=None),
+        review_cache=ReviewCache(tmp_path / "rc.json"),
+        trusted_project_id="proj",
+    )
+    assert res["status"] == "COMPLETED"
+    assert res["context_pack"]["memory_passages"] == 2
+    assert res["context_pack"]["memory_passages_sent"] == 1
+    body = seen_user["content"]
+    assert "OTHER.md" in body
+    assert '"memory_passages":{"hits":[{"file":"OTHER.md"' in body or '"file":"OTHER.md"' in body
+    assert '"memory_passages":{"hits":[{"file":"STATUS.md"' not in body
+
+
+def test_parallel_batch_visible_and_masked_reads_recoverable(tmp_path):
+    cfg = _base_cfg()
+    cfg["provider"]["max_tool_steps"] = 6
+    for n in range(5):
+        (tmp_path / f"{n}.py").write_text(f"proof_{n} = " + "x" * 700, encoding="utf-8")
+    snapshots = []
+    (tmp_path / "5.py").write_text("short_note = 5", encoding="utf-8")
+    requests = iter([[0, 1, 2, 5], [3], [4], [5, 0], [0], []])
+
+    class Provider:
+        def chat(self, messages, **kwargs):
+            snapshots.append([m["content"] for m in messages if m.get("role") == "tool"])
+            calls = [{"function": {"name": "read_file", "arguments": {"path": f"{n}.py"}}}
+                     for n in next(requests)]
+            return {"message": {"role": "assistant", "tool_calls": calls,
+                                "content": "" if calls else '{"summary":"ok"}'}}
+
+    sup = SupervisorRouter(tmp_path / "sup.json", cfg, t3_db_path=None)
+    sup.set_supervisor("gemini-helium")
+    profile = {"name": "doc_auditor", "role": "audit", "allowed_tools": ["read_file"]}
+    result = run_worker_task(cfg, profile, tmp_path, tmp_path / "reports", "Read evidence",
+                             provider=Provider(), router=AdaptiveRouter(sup, health_tracker=None),
+                             review_cache=ReviewCache(tmp_path / "rc.json"), trusted_project_id="proj")
+    assert result["status"] == "COMPLETED"
+    assert all(f"proof_{i}" in snapshots[1][i] for i in range(3))
+    assert all("OBSERVATION_MASKED" in x for x in snapshots[3][:3])
+    assert "short_note" in snapshots[4][3] and "CACHED_SAME_TASK" in snapshots[4][-2]
+    assert "proof_0" in snapshots[4][-1]
+    assert "CACHED_SAME_TASK" in snapshots[5][-1] and "proof_0" in snapshots[5][-2]
+
+
+def test_local_vram_guard_credits_only_resident_target(monkeypatch):
+    from core import resources
+
+    cfg = _base_cfg()
+    cfg["provider"]["endpoint"] = "http://localhost:11434"
+    cfg["resources"]["min_free_vram_mb"] = 3800
+    gpu = {"available": True, "free_vram_mb": 300, "temp_c": 49, "external_vram_mb": 0}
+    monkeypatch.setattr(resources, "get_gpu_status", lambda: gpu)
+    monkeypatch.setattr(resources, "get_ram_status", lambda: {"total_mb": 16000, "avail_mb": 8000})
+    models = [{"model": "other", "size_vram": 4096 << 20}]
+
+    class Local:
+        status = 200
+
+        def request(self, method, path):
+            assert (method, path) == ("GET", "/api/ps")
+
+        def getresponse(self):
+            return self
+
+        def read(self, limit):
+            return json.dumps({"models": models}).encode()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(resources.http.client, "HTTPConnection", lambda *a, **kw: Local())
+    assert resources.check_resources(cfg)["reasons"] == ["low_vram:300MB+0MB<3800MB"]
+    assert resources.check_resources(cfg, for_inference=False)["ok"]
+    models[0].update(model=cfg["provider"]["model"], size_vram=3500 << 20)
+    assert resources.check_resources(cfg)["ok"]
+    models.clear()
+    gpu["free_vram_mb"] = 3800
+    assert resources.check_resources(cfg)["ok"]
+
+def test_memory_hit_from_different_revision_survives(monkeypatch, tmp_path):
+    from core import worker
+
+    def packet(**kwargs):
+        return {"sections": [{"file": "a.md", "sha": "old", "content": "first"}],
+                "files_included": 1, "total_chars": 5, "skipped": [],
+                "memory_passages": {"hits": [{"file": "a.md", "sha256": "new", "snippet": "later"}]}}
+
+    class Provider:
+        def chat(self, messages, **kwargs):
+            assert "first" in messages[1]["content"] and "later" in messages[1]["content"]
+            return {"message": {"role": "assistant", "content": '{"summary":"ok"}'}}
+
+    monkeypatch.setattr(worker, "pack_targeted_context", packet)
+    cfg = _base_cfg()
+    sup = SupervisorRouter(tmp_path / "sup.json", cfg, t3_db_path=None)
+    sup.set_supervisor("gemini-helium")
+    profile = {"name": "doc_auditor", "role": "audit", "allowed_tools": []}
+    res = run_worker_task(cfg, profile, tmp_path, tmp_path / "reports", "Audit", provider=Provider(),
+                          memory_query="later", router=AdaptiveRouter(sup, health_tracker=None),
+                          review_cache=ReviewCache(tmp_path / "rc.json"), trusted_project_id="proj")
+    assert res["status"] == "COMPLETED" and res["context_pack"]["memory_passages_sent"] == 1
