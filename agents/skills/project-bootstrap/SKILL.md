@@ -1,6 +1,6 @@
 ---
 name: project-bootstrap
-description: "Yeni veya devralınan bir projede kapsamlı işe başlamadan önce proje türünü, mevcut kuralları, giriş noktalarını, kabul ölçütlerini ve ilk doğrulama adımını belirle."
+description: "Yeni veya devralınan projede kapsamlı işe başlarken kurallar, giriş noktaları ve ilk kabul testi."
 ---
 
 # Projeyi tanı

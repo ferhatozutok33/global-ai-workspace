@@ -1,6 +1,6 @@
 ---
 name: independent-review
-description: "Kritik mühendislik, araştırma, doküman veya birden çok disiplin içeren teslimatın bağımsız ve kanıta dayalı son incelemesini yap."
+description: "Kritik mühendislik, araştırma, belge veya disiplinler arası teslimde bağımsız son inceleme (review)."
 ---
 
 # Bağımsız teslim incelemesi

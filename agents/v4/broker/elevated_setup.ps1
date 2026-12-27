@@ -1,4 +1,4 @@
-﻿#requires -RunAsAdministrator
+#requires -RunAsAdministrator
 param(
   [Parameter(Mandatory=$true)][string]$BrokerExeSource,
   [Parameter(Mandatory=$true)][string]$EnrolledUserPubKeyHex,

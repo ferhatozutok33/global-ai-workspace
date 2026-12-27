@@ -192,3 +192,28 @@ def test_weekly_report_excludes_post_observation_records_after_expiry(tmp_path: 
     assert report["total_real_tasks"] == 1
     assert report["post_observation_events"] == 1
     assert report["token_semantics"]["cumulative_total_tokens"] == 1100
+
+
+def test_efficiency_excludes_legacy_guards_and_partial_usage(tmp_path):
+    from core.telemetry import task_efficiency
+
+    store = TelemetryStore(tmp_path / "events.jsonl")
+    store.record({"model_calls": 1, "verification_status": "VERIFIED"})
+    store.record({"worker_metrics": {"model_calls": 0}})
+    metrics = {"model_calls": 3, "measured_calls": 3, "retry_count": 1, "schema_calls": 1,
+               "tool_calls_total": 2, "repeated_tool_calls": 1, "prompt": "DO_NOT_LOG"}
+    event = {"project_id": "example", "worker_metrics": metrics, "context_tokens": 90, "output_tokens": 10}
+    store.record({**event, "verification_status": "VERIFIED"})
+    store.record({**event, "verification_status": "REJECTED"})
+    store.record({**event, "project_id": "other", "worker_metrics": {"model_calls": 1}})
+    rows = store.load_all()
+    assert "DO_NOT_LOG" not in json.dumps(rows)
+    report = task_efficiency(rows)
+    assert report["uncounted_rows"] == report["zero_call_rows"] == 1
+    summary = report["overall"]
+    assert summary["tasks"] == 3 and summary["model_calls"] == 7
+    assert summary["fully_metered"] == 2 and summary["verified_metered"] == 1
+    assert summary["tokens_per_verified_result"] == 200
+    assert summary["repeated_tool_calls"] == summary["retry_count"] == summary["schema_calls"] == 2
+    assert len(report["by_project"]) == 2
+    assert task_efficiency(rows[3:])["overall"]["tokens_per_verified_result"] is None

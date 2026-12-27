@@ -1,4 +1,4 @@
-﻿/*
+/*
  * V4ApprovalBroker — Demand-start Windows Service & Protected Named Pipe Broker
  * Minimal C/Win32 implementation using Windows native CNG (bcrypt.dll/ncrypt.dll).
  * Protocol: uint32_le length (<= 16384) + UTF-8 key=value lines (no external JSON deps).
@@ -42,8 +42,8 @@
 #endif
 
 /* Deterministic SIDs (from `sc.exe showsid V4ApprovalBroker` and current interactive user). */
-#define BROKER_SERVICE_SID_W L"S-1-5-80-REPLACE-WITH-SERVICE-SID"
-#define TARGET_USER_SID_W    L"S-1-5-21-REPLACE-WITH-USER-SID"
+#define BROKER_SERVICE_SID_W L"S-1-5-80-2285127763-3451891853-182911231-10246984-1479312020"
+#define TARGET_USER_SID_W    L"S-1-5-21-2331174441-619540601-2068337020-1000"
 
 static SERVICE_STATUS        g_svc_status = {0};
 static SERVICE_STATUS_HANDLE g_svc_handle = NULL;

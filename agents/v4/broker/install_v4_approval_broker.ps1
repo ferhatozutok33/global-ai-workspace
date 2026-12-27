@@ -1,4 +1,4 @@
-﻿#requires -RunAsAdministrator
+#requires -RunAsAdministrator
 <#
 .SYNOPSIS
   Install V4ApprovalBroker as a demand-start Windows Service with SERVICE_SID_TYPE_RESTRICTED.

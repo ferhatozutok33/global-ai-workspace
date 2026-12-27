@@ -20,3 +20,7 @@ Yalnız model reasoning parametreleri, `ReviewCache` CLI veya Native Antigravity
 - Değişmemiş revizyonda herhangi bir T3 projesinden `v4ctl review-cache --base-rev <sha> --diff-hash <hash> --scope <paths>` ile geçerli kaydı kontrol et (`--record-verdict PASS|FAIL --findings-count <n>`, eksik için `--unverified`).
 - İlk incelemede yalnız asgari diff, ilgili bağımlılıklar ve taze test kanıtı ver; follow-up'ta yalnız değişen diff, önceki bulgular ve kapanış test çıktısı ver. Denetçilere ilk turda birbirlerinin bulgularını gösterme.
 - Gerçek çağrıyı `W:` sayacına `OC-H×1` olarak yaz. Yalnız doğrulanmış bulguların aktarımı [V4 Learning planı](../../../memory/01_Projects/AI_Workspace_V4.md) kapsamında değerlendirilir.
+
+## Komuta Merkezi (Kontrollü Nested Session) Akışı
+- **Ne zaman:** Tek sohbette 2+ bağımsız iş (örn. araştırma + video/Three.js + ikinci beyin + farklı proje kodu) veya kullanıcı `"komuta merkezi / nested session"` dediğinde. Tekil/sıralı işlerde `SINGLE` kalır.
+- **Akış:** (1) Üst şef işleri çakışmayan parçalara böler ve en ucuz yeterli modelle (`Helium Medium` rutin, `High` karmaşık, izinli görsel istisnada `Astra High`) paralel başlatır; (2) ağır yerel işleri (Blender/Remotion render, Unity, Ollama) tek tek sıraya alır; (3) tamamlanan işi kanıtla denetler, düzeltme gerekirse aynı iş oturumunu `t3_thread_send` ile yerinde *steer* eder (bağımsız kod review'ları her zaman yeni `delegate_task` ile başlar); (4) gereksiz/fazla işleri `task_cancel` ile durdurur ve tüm çıktıları tek özette birleştirir.

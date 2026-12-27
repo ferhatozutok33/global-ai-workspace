@@ -1,6 +1,6 @@
 ---
 name: creative-video-production
-description: "Creative Studio visual/video/animation/UI/3D/game production loop & QA. Load ONLY for creative, visual, animation, or UI tasks."
+description: "Yalnız yaratıcı görsel, video, animasyon, UI, 3D ve oyun üretimi veya QA. Creative Studio."
 ---
 
 # Creative Studio — Visual, Video & Animation Loop

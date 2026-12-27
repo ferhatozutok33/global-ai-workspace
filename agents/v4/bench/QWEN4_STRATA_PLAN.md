@@ -1,11 +1,11 @@
 # Qwen 4 + Strata Readiness & Controlled Migration Plan (Post-Dec 18)
 
 **Status:** Experimental (`enabled: false` in `config/v4_config.json`; `keep_experimental_due_to_16gb_ram_margin_and_9.7_tok_s_decode` in `config/qwen4_strata_profile.json`).
-**Reference Hardware Ceiling:** **16 GB RAM**, **6 GB VRAM laptop GPU** (adjust memory budgets for your hardware).
+**Hardware Ceiling:** Intel Core i7-10870H, **16 GB RAM**, **NVIDIA RTX 3060 Laptop GPU (6 GB VRAM)**.
 
 ## 1. Installed Artifacts & Measured Baseline (`bench/results/v4_6_qwen4_vs_qwen35.json`)
 
-- **Strata Runtime:** `v0.1.78` at `%LOCALAPPDATA%\Strata\` (`23.92 GB`, CLI in User `PATH`).
+- **Strata Runtime:** `v0.1.78` at `%USERPROFILE%\AppData\Local\Strata\` (`23.92 GB`, CLI in User `PATH`).
 - **Model:** `qwen4-35b-a3b-compact` (`Compact strata_v1.2 q4_lite + PLE-Q4 + MTP`, `port 8080`, `--max-ctx 4096 --kv int8`, `qwen4_mtp_mode: on`).
 - **Measured Comparison (10-case `eval_qwen4_strata.py`):**
   - **Strata Qwen4-35B-A3B:** `8/10` (`80%` accuracy), `9.7 tok/s` decode, `37.9 tok/s` prefill, `5,877 MB` peak VRAM, **`1,703 MB` min available RAM**, `69°C` max GPU, `204.29s` total.
@@ -21,7 +21,7 @@
 ## 3. Post-Dec 18 Validation & Qwen 3.5 Replacement Gates
 
 1. **Targeted Context & Tooling Alignment:** Feed Qwen 4 only targeted `context_pack.py` + SQLite FTS5 `memory_index.py` slices (`4096` ctx safe; avoid full-file dumps).
-2. **Replay Qwen 3.5 Session-1 Failures (`s1-01`..`s1-12`):** Test Qwen 4 on `sample_module.py:203-204` (FP avoidance), `load_and_validate_config` (`s1-12` 5/5 FP avoidance), `PREFERENCES.md` policy preservation (`s1-08`), `R11` semicolon CSV + date checks (`s1-06`), and `sample-project` extraction (`s1-10`).
+2. **Replay Qwen 3.5 Session-1 Failures (`s1-01`..`s1-12`):** Test Qwen 4 on `control_analysis.py:203-204` (FP avoidance), `load_and_validate_config` (`s1-12` 5/5 FP avoidance), `PREFERENCES.md` policy preservation (`s1-08`), `R11` semicolon CSV + date checks (`s1-06`), and `METURad` extraction (`s1-10`).
 3. **Replacement Acceptance Criteria:**
    - Higher verified accuracy AND lower FP rate than Qwen 3.5 on Session-1 replay + holdout suite.
    - `>= 2,048 MB` minimum free RAM sustained with active Windows desktop apps (no OS freeze/swap thrashing).

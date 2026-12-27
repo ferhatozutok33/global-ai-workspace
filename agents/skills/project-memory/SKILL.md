@@ -1,6 +1,6 @@
 ---
 name: project-memory
-description: "Proje hafızasını (STATUS.md, DECISIONS.md, PROJE_GUNLUGU, INDEX.md) güncellemek, teknik karar/kanıt kaydetmek veya oturum devri (handoff) hazırlamak için kullan."
+description: "Proje hafızası, karar ve kanıt kaydı, oturum devri (handoff). STATUS.md, DECISIONS.md, PROJE_GUNLUGU, INDEX.md."
 ---
 
 # Projeye özgü kayıtları sürdür

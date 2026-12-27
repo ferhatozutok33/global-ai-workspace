@@ -1,0 +1,32 @@
+{
+  "command-safety-gate": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/pre_command_safety.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "python-post-edit-lint": {
+    "enabled": true,
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/post_edit_ruff.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

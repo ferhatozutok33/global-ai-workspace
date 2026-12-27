@@ -13,6 +13,7 @@ On-demand canonical reference for **Gemini (Antigravity)**, **Codex (opt-in only
 | **Installed & Ready** | `Blender 5.2.3 LTS` | `C:\Program Files\Blender Foundation\Blender 5.2\blender.exe` + `tools/blender-pilot/blender_pilot.py` |
 | **Installed & Ready** | `FFmpeg / FFprobe 9.1` | On `PATH`; encode, mux, contact sheets, loudness, frame checks |
 | **Installed & Ready** | `Playwright CLI` (`0.1.25`) | `~/.agents/tools/playwright-cli/` (isolated Node; headless Chromium capture) |
+| **Installed & Ready (On-Demand CLI)** | `Sculta` (`0.5.1`, `GPL-3.0-or-later`) | `~/.agents/tools/sculta/0.5.1/sculta.exe` (`PATH`/global MCP unchanged; `sculta-mcp.exe` passive). Fast headless CSG/CAD mesh builder, `assert`/`lint`, 20-format converter (`.glb`/`.step`/`.3mf`/`.usdz`/`.svg`/`.dxf`), and software PNG previews — feed `.glb` into Blender/Three.js/Remotion for PBR, rigging, animation, and video render. |
 | **Installed (transitive)** | `Rapier` (`@dimforge/rapier3d-compat`) | Present inside `remotion-base/node_modules/@dimforge`; declare explicitly in project `package.json` if used directly |
 | **Project-Scoped On-Demand** | `HyperFrames` (`0.10.56`, Apache-2.0) | Pure HTML/CSS/JS/GSAP → MP4; local Chrome + FFmpeg, telemetry off, no global install |
 | **Project-Scoped On-Demand** | `Motion` (`motion/react`), `ManimCE` (py3.12/3.13 venv), `Lottie` (existing AE JSON only) | See [tool-selection-and-styles.md](tool-selection-and-styles.md) |
@@ -26,6 +27,18 @@ On-demand canonical reference for **Gemini (Antigravity)**, **Codex (opt-in only
 | **Skip (Hardware / Redundancy)** | `MMAudio` | Heavy local video-to-audio ML model; incompatible with 6 GB VRAM / minimal-resource policy without explicit approval |
 | **Skip (Redundancy)** | `Anime.js` v4 | Overlaps CSS + `motion` in React projects; no built-in `prefers-reduced-motion` |
 | **Skip (Global Bloat)** | `Anthropic Skills` (`anthropics/skills`) | Do NOT install globally; `~/.agents/skills/` already provides progressive-disclosure cross-provider skills |
+| **Skip (Global Bloat)** | `Remotion Skills` (`remotion-dev/skills`, source-available) | Do NOT install globally (>100 files); reference specific topic pages on demand (`transparent-videos`, `motion-blur`, `captions`, `maps`) |
+
+### Extended 3D Character, Geometry & Engine Catalog (Project-Scoped On-Demand)
+
+| Status | Repo (License) | Role & Guardrails |
+|---|---|---|
+| **High-Value Project-Scoped** | `elalish/manifold` (`Apache-2.0`) | Guaranteed-manifold 3D CSG / Booleans (`manifold3d` Python / `manifold-3d` WASM); prevents broken meshes in procedural CAD, 3D print, Three.js & Blender pipelines |
+| **Character Asset Tools** | `azakhary/humanoit` (`MIT`) · `kevintngo/handcraft` (`MIT`) | Browser 3D character/face/garment editor (`humanoit`) + 64 60 fps hand animations for Blender/glTF/Unreal (`handcraft`); avoids hand-coding faces/hands in raw scripts |
+| **Niche Character / Hair** | `vibegameengine/mesh-2-hair` (`MIT`) · `directed-games/charbaby` (`MIT`) | Mesh-to-strand hair conversion (`mesh-2-hair`); local image-to-3D character (`charbaby` — verify 6 GB VRAM headroom before running locally) |
+| **Gaussian Splats / State UI / C 3D** | `playcanvas/supersplat` (`MIT`) · `rive-app/rive-wasm` (`MIT`) · `raysan5/raylib` (`Zlib`) | `.ply`/`.splat` 3DGS editor (`supersplat`); interactive `.riv` state-machine UI/game runtime (`rive-wasm`); minimal native C/C++ 3D/game core (`raylib`) |
+| **Skip Default / Heavy GPU** | `Genesis-Embodied-AI/genesis-world` (`Apache-2.0`) | Heavy PyTorch/CUDA 4D physics/robotics engine; skip for routine creative work on 6 GB VRAM (isolated venv + user approval only if robotics/fluid sim is explicitly needed) |
+| **Motion-Studio Triage (On-Demand / Skipped)** | `three.quarks` (`MIT`) · `meshoptimizer` (`MIT`) · `three-gpu-pathtracer` (`MIT`) · `CesiumJS` (`Apache-2.0`) | Project-scoped candidates for particles, glTF optimization (`gltfpack`), WebGPU pathtracing (unstable), and real-map tiles (separate map terms/credit). **License/HW traps:** `LYGIA` is `Prosperity 3.0.0` (noncommercial); `GSAP` uses its own free license; skip `chongdashu/unreal-mcp` (no license file, stale April 2025), `UniRig` (needs 8 GB+ VRAM / Linux bash), and full `Infinigen` scenes (Linux/Mac; Windows single-object experimental). |
 
 ## 2. Engine Selection & Verified Breaking Rules
 
@@ -83,14 +96,16 @@ Two agents never edit the same file. The builder never grades their own work.
 | `editor` | `low` | `render.py`, `mux.py`, `out/` / no scene logic | Helium Low/Medium | Opt-in Low | `sonnet`/`opus` (`low`) |
 | `reviewer` | `high` | `reviews/`, QA runs / never modifies the film | Neon High (+ DeepSeek code review) | Opt-in High *(or Astra High visual exception per `AGENTS.md`)* | `opus` (`high`) |
 
-Ready-to-copy project templates live at `~/.agents/tools/creative-studio/templates/` (`STUDIO_BRIEF.md`, `DONE.template.md`, `timing.template.json`, `claude-agents/*.md`).
+Ready-to-copy project templates live at `~/.agents/tools/creative-studio/templates/` (`STUDIO_BRIEF.md`, `DONE.template.md`, `timing.template.json`, `stage.html`, `claude-agents/*.md`).
 
 ## 6. Deterministic QA Instruments & Blind A/B Review
 
-Zero extra Python dependencies (`numpy` + `Pillow` only):
+Zero extra Python dependencies (`numpy` + `Pillow` for image checks; stdlib only for `motion_check.py`):
 
 - **Brand color probe:** `python ~/.agents/tools/creative-studio/qa/probe.py <still.png> --target <HEX> [--box x0 y0 x1 y1] [--hue-tol 14] [--max-delta 0.12]`
 - **Loop seam check:** `python ~/.agents/tools/creative-studio/qa/seam_check.py <frames_dir> [--pattern "*.png"]`
+- **Motion snap / slide / loop check (`MIT`, from `motion-studio`):** `python ~/.agents/tools/creative-studio/qa/motion_check.py <probe.json> [--snap 0.25] [--slide 0.01] [--size 1.0] [--loop]`
+- **Look-dev defect checklist:** [fake-list.md](fake-list.md) (light → contact → scale → material → camera → effects).
 - **Contact sheet (FFmpeg):** `ffmpeg -nostdin -y -i <input.mp4> -vf "fps=1,scale=480:-1,tile=4x3" -frames:v 1 <contact_sheet.png>`
 - **Blind A/B rule:** Fresh reviewer inspects `r2` vs `r1` without reading builder notes first. Report only top 3 defects (`frame | observed issue | observed or inferred | smallest fix`). Keep `r2` only if it clearly beats `r1`; otherwise roll back.
 - **Red-pen markup:** Circle a defect in red on a rendered still (`markup_r2.png`) and instruct the agent to modify **only** the marked area into `out/r2/`.

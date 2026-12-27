@@ -19,6 +19,7 @@ from core.telemetry import (
     ObservationWindow,
     QwenLearningStore,
     TelemetryStore,
+    task_efficiency,
     evaluate_routing_offline,
     generate_weekly_report,
     get_profile_versions,
@@ -126,6 +127,7 @@ def main() -> int:
     p_route.add_argument("--deepseek-unavailable", action="store_true")
 
     sub.add_parser("obs-status", help="Show 7-day observation window status")
+    sub.add_parser("efficiency", help="Measured local worker costs across all recorded tasks")
     sub.add_parser("weekly-report", help="Generate weekly learning and routing report from local telemetry")
     sub.add_parser("eval-routing", help="Offline comparison of routing strategies on observed telemetry")
 
@@ -337,7 +339,7 @@ def main() -> int:
             "tool_calling_ok": met.get("tool_calls_ok", 0) > 0 if met.get("tool_calls_total", 0) > 0 else None,
             "structured_output_ok": met.get("schema_valid"),
             "verification_status": "UNVERIFIED",
-            "model_calls": 1,
+            "worker_metrics": met,
         })
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("status") == "COMPLETED" else 1
@@ -469,6 +471,10 @@ def main() -> int:
         print(json.dumps(ObservationWindow(V4_ROOT).start_or_load(), indent=2, ensure_ascii=False))
         return 0
 
+    if args.cmd == "efficiency":
+        rows = TelemetryStore(V4_ROOT / "state" / "telemetry.jsonl").load_all()
+        print(json.dumps(task_efficiency(rows), indent=2))
+        return 0
     if args.cmd == "weekly-report":
         print(json.dumps(generate_weekly_report(V4_ROOT), indent=2, ensure_ascii=False))
         return 0

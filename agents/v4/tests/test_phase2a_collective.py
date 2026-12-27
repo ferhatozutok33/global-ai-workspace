@@ -144,8 +144,7 @@ def test_rejects_unverified_missing_evidence_secret_and_excludes_inactive(tmp_pa
         register_canonical_lesson(lessons, title="NoEv", body_markdown="Bug", source_project="p", source_agent="qwen", evidence="   ", verified=True)
 
     with pytest.raises(ValueError, match="secret"):
-        fake_key = "API_" + "KEY=" + "sk-" + ("1234567890" + "abcdef123456")
-        register_canonical_lesson(lessons, title="Bad", body_markdown=fake_key, source_project="p", source_agent="neon", evidence="test", verified=True)
+        register_canonical_lesson(lessons, title="Bad", body_markdown="API_" + "KEY=sk-" + "1234567890abcdef123456", source_project="p", source_agent="neon", evidence="test", verified=True)
 
     with pytest.raises(ValueError, match="Private"):
         register_canonical_lesson(lessons, title="Priv", body_markdown="secret #private note", source_project="p", source_agent="neon", evidence="test", verified=True)

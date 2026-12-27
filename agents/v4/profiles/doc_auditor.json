@@ -41,6 +41,9 @@
             "doc_path": {
               "type": "string"
             },
+            "line_range": {
+              "type": "string"
+            },
             "issue": {
               "type": "string"
             }

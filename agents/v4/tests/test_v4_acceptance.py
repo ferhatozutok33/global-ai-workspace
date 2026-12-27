@@ -1,4 +1,4 @@
-﻿"""Acceptance & V3 regression test suite for Global AI Workspace V4."""
+"""Acceptance & V3 regression test suite for Global AI Workspace V4."""
 from __future__ import annotations
 
 import json
@@ -313,18 +313,18 @@ def test_17_scheduler_dry_run(tmp_path: Path):
 
 
 def test_18_v3_regression_checks():
-    assert (Path.home() / ".codex" / "AGENTS.md").exists()
-    assert (Path.home() / ".agents" / r"TOOL_REGISTRY.md").exists()
-    assert (Path.home() / ".agents" / r"venvs\sci-eng\Scripts\python.exe").exists()
-    assert (Path.home() / ".agents" / r"memory\INDEX.md").exists()
-    skills = {p.name for p in (Path.home() / ".agents" / r"skills").iterdir() if p.is_dir()}
+    assert Path(r"%USERPROFILE%\.codex\AGENTS.md").exists()
+    assert Path(r"%USERPROFILE%\.agents\TOOL_REGISTRY.md").exists()
+    assert Path(r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe").exists()
+    assert Path(r"%USERPROFILE%\.agents\memory\INDEX.md").exists()
+    skills = {p.name for p in Path(r"%USERPROFILE%\.agents\skills").iterdir() if p.is_dir()}
     assert {"agent-orchestration", "context-optimization", "deep-research", "independent-review", "project-bootstrap", "project-memory", "testing-and-validation"}.issubset(skills)
-    settings = json.loads((Path.home() / ".t3" / "userdata" / "settings.json").read_text(encoding="utf-8"))
+    settings = json.loads(Path(r"%USERPROFILE%\.t3\userdata\settings.json").read_text(encoding="utf-8"))
     for srv in ("fastsh", "context7"):
         assert settings["mcpServers"][srv]["enabled"] is True
-    DemoProject_mcps = settings["projectSettingsOverrides"]["PROJECT_UUID_PLACEHOLDER"]["mcpServers"]
+    meturad_mcps = settings["projectSettingsOverrides"]["b8bd8077-5d5b-40ca-8b5f-573ffe08ccb7"]["mcpServers"]
     for srv in ("matlab", "fusion-local"):
-        assert DemoProject_mcps[srv]["enabled"] is True
+        assert meturad_mcps[srv]["enabled"] is True
 
 
 def test_19_web_fetch_ssrf_and_redirect_blocking(tmp_path: Path):
@@ -381,7 +381,7 @@ def test_21_strict_codex_quota_preservation(tmp_path: Path):
 
     assert router.get_state()["default_supervisor"] == cfg["routing"]["default_supervisor"]
     # Enqueue a pending Codex-targeted retry task before switching to Gemini
-    t_codex = kb.enqueue("DemoProject", "bug_hunter", "Codex retry", "Prompt", "fp-codex")["task"]
+    t_codex = kb.enqueue("METURad", "bug_hunter", "Codex retry", "Prompt", "fp-codex")["task"]
     kb.transition(t_codex["id"], "Pending", target_provider="codex", target_model="gpt-6.2-sol")
 
     # Background Codex calls are always blocked
@@ -397,7 +397,7 @@ def test_21_strict_codex_quota_preservation(tmp_path: Path):
         with pytest.raises(CodexQuotaPolicyError):
             router.assert_dispatch_allowed(target_provider="codex", target_model="gpt-6.2-sol", role=role, is_background=False)
 
-    t_qwen = kb.enqueue("DemoProject", "bug_hunter", "Qwen finding", "Prompt", "fp-qwen")["task"]
+    t_qwen = kb.enqueue("METURad", "bug_hunter", "Qwen finding", "Prompt", "fp-qwen")["task"]
     with pytest.raises(CodexQuotaPolicyError):
         rev.review_task(t_qwen["id"], "true_positive", "Attempt codex review", reviewer_provider="codex", router=router)
 
@@ -510,7 +510,7 @@ def test_25_model_unload_and_benchmark_artifacts():
     assert (V4_ROOT / "bench" / "PLAN.md").exists()
     assert (V4_ROOT / "bench" / "results" / "baseline_743fe05.json").exists()
     assert (V4_ROOT / "bench" / "results" / "optimized_v4_5_grouped.json").exists()
-    assert (Path.home() / ".agents" / r"skills\local-inference-optimization\SKILL.md").exists()
+    assert Path(r"%USERPROFILE%\.agents\skills\local-inference-optimization\SKILL.md").exists()
     base = json.loads((V4_ROOT / "bench" / "results" / "baseline_743fe05.json").read_text(encoding="utf-8"))
     opt = json.loads((V4_ROOT / "bench" / "results" / "optimized_v4_5_grouped.json").read_text(encoding="utf-8"))
     assert opt["tasks"]["summary"]["cases_passed"] >= base["tasks"]["summary"]["cases_passed"]
@@ -518,13 +518,13 @@ def test_25_model_unload_and_benchmark_artifacts():
 
 
 def test_26_rtk_compression_and_error_preservation(tmp_path: Path):
-    rtk = (Path.home() / ".agents" / r"bin\rtk.exe")
+    rtk = Path(r"%USERPROFILE%\.agents\bin\rtk.exe")
     assert rtk.exists()
     env = os.environ.copy()
-    env["PATH"] = str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts") + ";" + env["PATH"]
+    env["PATH"] = r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts;" + env["PATH"]
     bad = tmp_path / "test_sample.py"
     bad.write_text("def test_err():\n    return 1 / 0\n", encoding="utf-8")
-    p_raw = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
+    p_raw = subprocess.run([r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     p_rtk = subprocess.run([str(rtk), "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     p_proxy = subprocess.run([str(rtk), "proxy", "python", "-m", "pytest", "test_sample.py", "-v"], cwd=tmp_path, capture_output=True, text=True, env=env)
     assert p_raw.returncode == 1 and p_rtk.returncode == 1 and p_proxy.returncode == 1
@@ -566,7 +566,7 @@ def test_28_doc_intel_and_context_pack(tmp_path: Path):
     xlsx_path = tmp_path / "spec.xlsx"
     subprocess.run(
         [
-            str(Path.home() / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "python" / "python.exe"),
+            r"%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe",
             "-c",
             f"import openpyxl; wb=openpyxl.Workbook(); ws=wb.active; ws.title='Limits'; ws.append(['Param','Unit','Max']); ws.append(['Torque','Nm',12.5]); wb.save(r'{xlsx_path}')",
         ],
@@ -627,7 +627,7 @@ def test_29_goal_fix_failed_test_and_criteria(tmp_path: Path):
     )
 
     def eval_fn(r: Path) -> dict:
-        p = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), "-m", "pytest", "test_calc.py", "-q"], cwd=r, capture_output=True, text=True)
+        p = subprocess.run([r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", "-m", "pytest", "test_calc.py", "-q"], cwd=r, capture_output=True, text=True)
         passed = p.returncode == 0
         return {"passed": passed, "score": 1.0 if passed else 0.0, "failed_criteria": [] if passed else ["pytest_exit!=0"], "error_signature": p.stdout[-120:]}
 
@@ -854,8 +854,8 @@ def test_34_goal_resource_guard_and_skill_presence(monkeypatch, tmp_path: Path):
     )
     res = runner.run_goal(contract, repo, lambda r: {"passed": False, "score": 0.0, "failed_criteria": ["x"]}, lambda r, i, c: {})
     assert res["status"] == "BLOCKED" and "high_gpu_temp" in res["next_action"]
-    assert (Path.home() / ".agents" / r"skills\goal-driven-development\SKILL.md").exists()
-    out = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "goal-status"], capture_output=True, text=True, check=True)
+    assert Path(r"%USERPROFILE%\.agents\skills\goal-driven-development\SKILL.md").exists()
+    out = subprocess.run([r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", str(V4_ROOT / "cli.py"), "goal-status"], capture_output=True, text=True, check=True)
     assert "goals" in json.loads(out.stdout)
 
 
@@ -984,7 +984,7 @@ def test_38_goal_persistent_time_budget_and_timeout(tmp_path: Path):
 
 
 def test_39_global_rollback_manifest_verification():
-    manifest_path = (Path.home() / ".agents" / r"backups\V4_RESTORE_MANIFEST.json")
+    manifest_path = Path(r"%USERPROFILE%\.agents\backups\V4_RESTORE_MANIFEST.json")
     assert manifest_path.exists()
     m = json.loads(manifest_path.read_text(encoding="utf-8"))
     for item in m["restores"]:
@@ -1124,11 +1124,11 @@ def test_42_atomic_lock_unload_no_toctou_race(monkeypatch, tmp_path: Path):
 def test_43_skill_spec_trigger_and_agents_md_budget():
     import re
 
-    agents_txt = (Path.home() / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+    agents_txt = Path(r"%USERPROFILE%\.codex\AGENTS.md").read_text(encoding="utf-8")
     assert len(agents_txt) <= 4600
     assert "Codex" in agents_txt and "Deterministik" in agents_txt
 
-    skills = sorted((Path.home() / ".agents" / r"skills").glob("*/SKILL.md"))
+    skills = sorted(Path(r"%USERPROFILE%\.agents\skills").glob("*/SKILL.md"))
     assert len(skills) >= 1, "No global skills found"
     seen_names: set[str] = set()
     tier1_chars = 0
@@ -1218,7 +1218,7 @@ def test_46_skills_and_context_audit_offline():
     assert rep["skill_count"] == len(live_skills) and rep["skill_count"] >= 1
     assert rep["tier1_metadata_chars"] <= 4000
     assert rep["agents_md"]["chars"] <= 4600
-    agents_txt = (Path.home() / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+    agents_txt = Path(r"%USERPROFILE%\.codex\AGENTS.md").read_text(encoding="utf-8")
     assert "Codex" in agents_txt and "Deterministik" in agents_txt and "Strict GPT/Codex Opt-In" in agents_txt
 
 
@@ -1454,9 +1454,9 @@ def test_53_goal_mode_compatible_with_adaptive_routing_and_security(tmp_path: Pa
 
 
 def test_54_v45_cli_commands_and_zero_idle_services():
-    out_r = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "route", "--deterministic"], capture_output=True, text=True, check=True)
+    out_r = subprocess.run([r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", str(V4_ROOT / "cli.py"), "route", "--deterministic"], capture_output=True, text=True, check=True)
     assert json.loads(out_r.stdout)["pattern"] == "DETERMINISTIC"
-    out_w = subprocess.run([str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "weekly-report"], capture_output=True, text=True, check=True)
+    out_w = subprocess.run([r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", str(V4_ROOT / "cli.py"), "weekly-report"], capture_output=True, text=True, check=True)
     assert "observation_window" in json.loads(out_w.stdout)
     procs = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True).lower()
     assert "routellm" not in procs and "uvicorn" not in procs
@@ -1632,7 +1632,7 @@ def test_61_sqlite_fts5_memory_index_privacy_and_isolation(tmp_path: Path):
     proj_a.mkdir()
     proj_b.mkdir()
 
-    (proj_a / "STATUS.md").write_text("# DemoProject\n\n## Gear\nGT2 60T Cep070 clearance 0.20 mm.\n", encoding="utf-8")
+    (proj_a / "STATUS.md").write_text("# METURad\n\n## Gear\nGT2 60T Cep070 clearance 0.20 mm.\n", encoding="utf-8")
     (proj_a / "private_note.md").write_text("---\ngizli: evet\n---\nGT2 60T secret token ghp_AbCdEf1234567890GhIjKlMnOpQrStUvWx\n", encoding="utf-8")
     (proj_a / "public_falsy.md").write_text("---\nprivate: hayır\n---\nGT2 60T public falsy marker.\n", encoding="utf-8")
     (proj_b / "OTHER.md").write_text("# Other\nGT2 60T project B isolation check.\n", encoding="utf-8")
@@ -1671,14 +1671,14 @@ def test_62_memory_consistency_audit_and_v4ctl_mem(tmp_path: Path):
 
     # Verify v4ctl CLI commands work cleanly against global memory without idle services
     out_s = subprocess.run(
-        [str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "mem-search", "--query", "Strict Codex"],
+        [r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", str(V4_ROOT / "cli.py"), "mem-search", "--query", "Strict Codex"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "PREFERENCES.md" in out_s.stdout
     out_a = subprocess.run(
-        [str(Path.home() / ".agents" / "venvs" / "sci-eng" / "Scripts" / "python.exe"), str(V4_ROOT / "cli.py"), "mem-audit"],
+        [r"%USERPROFILE%\.agents\venvs\sci-eng\Scripts\python.exe", str(V4_ROOT / "cli.py"), "mem-audit"],
         capture_output=True,
         text=True,
         check=True,
@@ -1864,7 +1864,7 @@ def test_65_audit_privacy_hardening_and_worker_lock_owner(tmp_path: Path):
     proj = tmp_path / "hardened"
     proj.mkdir()
     (proj / "GUIDE.md").write_text(
-        "# Guide\nSon güncelleme: 2026-12-11\n```python\n# fake comment heading\nx = 1\n```\n[Local](file:///path/to/.agents/TOOL_REGISTRY.md)\n",
+        "# Guide\nSon güncelleme: 2026-12-11\n```python\n# fake comment heading\nx = 1\n```\n[Local](file:///$HOME/.agents/TOOL_REGISTRY.md)\n",
         encoding="utf-8",
     )
     (proj / "multiline_priv.md").write_text("---\ntags:\n  - note\n  - private\n---\nHidden body\n", encoding="utf-8")

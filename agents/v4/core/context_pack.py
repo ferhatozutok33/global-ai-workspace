@@ -6,7 +6,7 @@ from typing import Any
 
 from .code_intel import build_or_update_python_index, build_repo_map, lookup_symbol
 from .memory_index import is_private_markdown, search_lessons, search_memory_passages
-from .sandbox import project_cache_key, resolve_safe_read_path, sha256_short
+from .sandbox import project_cache_key, redact_secret_text, resolve_safe_read_path, sha256_short
 
 BINARY_EXTS = {".exe", ".dll", ".pyd", ".so", ".slx", ".mdl", ".step", ".stp", ".stl", ".png", ".jpg", ".jpeg", ".pdf", ".zip", ".gguf", ".bin"}
 
@@ -49,15 +49,19 @@ def pack_targeted_context(
         if sha in seen_hashes:
             skipped.append(f"{rel}:duplicate_hash")
             continue
-        seen_hashes.add(sha)
-        text = raw_bytes.decode("utf-8", errors="replace")[:max_chars_per_file]
+        # A note can carry a privacy marker beyond the excerpt boundary.
+        text = raw_bytes.decode("utf-8", errors="replace")
         if target.suffix.lower() == ".md" and is_private_markdown(text, rel):
             skipped.append(f"{rel}:private")
             continue
-        if total_chars + len(text) > max_total_chars:
-            text = text[: max(0, max_total_chars - total_chars)]
-        sections.append({"file": rel, "sha": sha, "content": text})
-        total_chars += len(text)
+        seen_hashes.add(sha)
+        text = redact_secret_text(text)
+        limit = max(0, min(max_chars_per_file, max_total_chars - total_chars))
+        section: dict[str, Any] = {"file": rel, "sha": sha, "content": text[:limit]}
+        if len(text) > limit:
+            section["truncated"] = True
+        sections.append(section)
+        total_chars += len(section["content"])
         if total_chars >= max_total_chars:
             break
 

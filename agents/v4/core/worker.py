@@ -196,6 +196,26 @@ def validate_against_schema(data: Any, schema: dict[str, Any]) -> tuple[bool, st
     return True, ""
 
 
+def _compact_schema_hint(schema: dict[str, Any]) -> str:
+    """Render a minimal 1-line JSON shape hint so local models emit valid JSON on the first pass."""
+    def _shape(node: Any) -> Any:
+        if not isinstance(node, dict):
+            return "any"
+        t = node.get("type")
+        if t == "object":
+            props = node.get("properties") or {}
+            return {k: _shape(v) for k, v in props.items()}
+        if t == "array":
+            return [_shape(node.get("items") or {})]
+        if t == "boolean":
+            return False
+        if t in ("integer", "number"):
+            return 0
+        return "str"
+
+    return json.dumps(_shape(schema), ensure_ascii=False, separators=(",", ":"))
+
+
 def _try_parse_json(raw: str) -> Any | None:
     s = (raw or "").strip()
     if not s:
@@ -442,6 +462,7 @@ def run_worker_task(
     if not dr_check["allowed"]:
         return {
             "status": "BLOCKED",
+            "metrics": {"model_calls": 0},
             "escalate": not autonomous,
             "escalation_reason": f"design_review_gate:{dr_check['gate']['status']}",
             "provider_called": False,
@@ -462,6 +483,7 @@ def run_worker_task(
     if not dg["allowed"]:
         return {
             "status": "BLOCKED",
+            "metrics": {"model_calls": 0},
             "escalate": not autonomous,
             "escalation_reason": f"decision_gate:{dg['reason']}",
             "provider_called": False,
@@ -472,6 +494,7 @@ def run_worker_task(
     if not res_status["ok"]:
         return {
             "status": "BLOCKED",
+            "metrics": {"model_calls": 0},
             "escalate": not autonomous,
             "escalation_reason": f"resource_guard:{','.join(res_status['reasons'])}",
             "resources": res_status,
@@ -479,12 +502,6 @@ def run_worker_task(
 
     p_cfg = resolve_provider_cfg(cfg, backend=backend)
     prov = provider or build_provider(cfg, backend=backend)
-    dispatcher = ToolDispatcher(
-        project_root=project_root,
-        reports_dir=reports_dir,
-        allowed_tools=profile.get("allowed_tools", []),
-        security_cfg=cfg.get("security", {}),
-    )
     num_ctx = int(p_cfg["large_context"] if large_context else profile.get("context_size", p_cfg["default_context"]))
     num_batch = p_cfg.get("num_batch")
     keep_alive = p_cfg.get("keep_alive", "5m")
@@ -505,6 +522,8 @@ def run_worker_task(
         f"Report only tool-observed evidence. Forbidden: {', '.join(profile.get('forbidden_actions', []))}.\n"
         f"Use search_code for targeted lookups in large files and keep summaries concise."
     )
+    if out_schema:
+        sys_msg += f"\nFinal reply (after tools): ONLY compact JSON matching {_compact_schema_hint(out_schema)}."
     if enable_learning_hints:
         lp = learning_path or (reports_dir.parent / "state" / "qwen_learning.jsonl")
         hints = select_verified_learning_hints(lp, str(profile.get("name", "")), exclude_terms=exclude_learning_terms)
@@ -513,7 +532,7 @@ def run_worker_task(
 
     effective_prompt = task_prompt
     packed_meta: dict[str, Any] | None = None
-    if context_files or context_symbols or memory_query or lesson_query:
+    if context_files or context_symbols or include_repo_map or memory_query or lesson_query:
         packed = pack_targeted_context(
             project_root=project_root,
             files=context_files or [],
@@ -536,12 +555,16 @@ def run_worker_task(
             "memory_passages": mem_hits,
             "verified_lessons": les_hits,
         }
-        packet_json = json.dumps(
-            {k: v for k, v in packed.items() if k in {"sections", "symbols", "repo_map", "memory_passages", "verified_lessons"} and v},
-            ensure_ascii=False,
-        )
-        # Prefix-cache friendly ordering: stable task prompt first, variable context_pack second.
-        effective_prompt = f"{task_prompt}\n\n{sanitize_untrusted_text(packet_json, 'context_pack')}"
+        # Keep evidence and provenance. Index maintenance includes local absolute paths.
+        packet = {k: packed[k] for k in ("sections", "symbols", "repo_map") if packed.get(k)}
+        for key in ("memory_passages", "verified_lessons"):
+            if packed.get(key):
+                packet[key] = {k: v for k, v in packed[key].items() if k != "sync"}
+        packet_json = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
+        framed = sanitize_untrusted_text(packet_json, "context_pack")
+        packed_meta["packet_chars"] = len(framed)
+        # Stable prompt first, variable context last.
+        effective_prompt = f"{task_prompt}\n\n{framed}"
 
     t0 = time.monotonic()
     tool_calls_ok = 0
@@ -554,11 +577,30 @@ def run_worker_task(
     extra_schema_pass = False
     last_error = ""
 
+    model_calls = schema_calls = retry_count = repeated_tool_calls = measured_calls = 0
+    seen_tools: set[str] = set()
+
+    def usage() -> dict[str, int]:
+        return {
+            "model_calls": model_calls, "schema_calls": schema_calls,
+            "retry_count": retry_count, "repeated_tool_calls": repeated_tool_calls,
+            "measured_calls": measured_calls, "tool_calls_total": tool_calls_total,
+            "tool_calls_ok": tool_calls_ok, "prompt_tokens": prompt_tokens,
+            "output_tokens": output_tokens,
+        }
+
     with single_concurrency_lock(timeout_sec=0.0, mode="autonomous" if autonomous else "manual", owner_id=f"worker:{os.getpid()}"):
         try:
             for attempt in range(max_retries + 1):
                 if cancel_check and cancel_check():
-                    return {"status": "CANCELLED", "escalate": True, "escalation_reason": "cancelled_by_caller"}
+                    return {"status": "CANCELLED", "metrics": usage(), "escalate": True, "escalation_reason": "cancelled_by_caller"}
+                # Retries start a fresh transcript. Never suppress evidence from an earlier attempt.
+                dispatcher = ToolDispatcher(
+                    project_root=project_root,
+                    reports_dir=reports_dir,
+                    allowed_tools=profile.get("allowed_tools", []),
+                    security_cfg=cfg.get("security", {}),
+                )
                 messages: list[dict[str, Any]] = [
                     {"role": "system", "content": sys_msg},
                     {"role": "user", "content": effective_prompt},
@@ -567,21 +609,23 @@ def run_worker_task(
                     resp: dict[str, Any] = {}
                     for _step in range(max_steps):
                         if cancel_check and cancel_check():
-                            return {"status": "CANCELLED", "escalate": True, "escalation_reason": "cancelled_by_caller"}
+                            return {"status": "CANCELLED", "metrics": usage(), "escalate": True, "escalation_reason": "cancelled_by_caller"}
                         if time.monotonic() - t0 > max_duration_sec:
-                            return {"status": "TIMEOUT", "escalate": True, "escalation_reason": "max_task_duration_exceeded"}
+                            return {"status": "TIMEOUT", "metrics": usage(), "escalate": True, "escalation_reason": "max_task_duration_exceeded"}
                         if autonomous:
                             mid = check_resources(cfg, autonomous=True, mid_run=True, ignore_idle=ignore_idle)
                             if not mid["ok"]:
                                 if p_cfg.get("unload_on_autonomous_pause", True) and p_cfg.get("type") == "ollama":
                                     unload_ollama_model(p_cfg["endpoint"], p_cfg["model"])
-                                return {"status": "PAUSED", "escalate": False, "escalation_reason": f"mid_run_guard:{','.join(mid['reasons'])}"}
+                                return {"status": "PAUSED", "metrics": usage(), "escalate": False, "escalation_reason": f"mid_run_guard:{','.join(mid['reasons'])}"}
+                        retry_count = attempt
+                        model_calls += 1
                         resp = prov.chat(
                             messages=messages,
                             tools=dispatcher.schemas() or None,
                             response_schema=None,
                             num_ctx=num_ctx,
-                            max_tokens=min(max_tokens, 384),
+                            max_tokens=max_tokens,
                             temperature=temperature,
                             think=think,
                             timeout_sec=timeout_sec,
@@ -591,6 +635,7 @@ def run_worker_task(
                         )
                         p_cnt = int(resp.get("prompt_eval_count", 0))
                         e_cnt = int(resp.get("eval_count", 0))
+                        measured_calls += int(p_cnt > 0 and e_cnt > 0)
                         prompt_tokens += p_cnt
                         output_tokens += e_cnt
                         load_s_total += float(resp.get("load_duration", 0)) / 1e9
@@ -610,6 +655,9 @@ def run_worker_task(
                             targs = fn.get("arguments", {})
                             if isinstance(targs, str):
                                 targs = json.loads(targs)
+                            signature = json.dumps([tname, targs], sort_keys=True, ensure_ascii=False)
+                            repeated_tool_calls += int(signature in seen_tools)
+                            seen_tools.add(signature)
                             tres = dispatcher.call(tname, targs)
                             if tres.get("ok"):
                                 tool_calls_ok += 1
@@ -626,12 +674,15 @@ def run_worker_task(
 
                     if out_schema and not schema_ok:
                         extra_schema_pass = True
+                        schema_calls += 1
                         if raw_content.strip():
                             messages.append({"role": "assistant", "content": raw_content[:1500]})
                         messages.append({
                             "role": "user",
                             "content": "Return ONLY valid JSON matching the schema based on observed tool evidence.",
                         })
+                        retry_count = attempt
+                        model_calls += 1
                         resp = prov.chat(
                             messages=messages,
                             tools=None,
@@ -647,6 +698,7 @@ def run_worker_task(
                         )
                         p_cnt = int(resp.get("prompt_eval_count", 0))
                         e_cnt = int(resp.get("eval_count", 0))
+                        measured_calls += int(p_cnt > 0 and e_cnt > 0)
                         prompt_tokens += p_cnt
                         output_tokens += e_cnt
                         load_s_total += float(resp.get("load_duration", 0)) / 1e9
@@ -681,15 +733,12 @@ def run_worker_task(
                         "metrics": {
                             "latency_sec": round(time.monotonic() - t0, 3),
                             "load_sec": round(load_s_total, 3),
+                            **usage(),
                             "tokens": prompt_tokens + output_tokens,
-                            "prompt_tokens": prompt_tokens,
-                            "output_tokens": output_tokens,
                             "max_prompt_tokens": max_prompt_seen,
                             "num_ctx": num_ctx,
                             "context_overflow": context_overflow,
                             "extra_schema_pass": extra_schema_pass,
-                            "tool_calls_total": tool_calls_total,
-                            "tool_calls_ok": tool_calls_ok,
                             "schema_valid": True,
                             "evidence_valid": ev_check["valid"],
                             "evidence_checked_items": ev_check["checked_items"],
@@ -711,15 +760,12 @@ def run_worker_task(
         "metrics": {
             "latency_sec": round(time.monotonic() - t0, 3),
             "load_sec": round(load_s_total, 3),
+            **usage(),
             "tokens": prompt_tokens + output_tokens,
-            "prompt_tokens": prompt_tokens,
-            "output_tokens": output_tokens,
             "max_prompt_tokens": max_prompt_seen,
             "num_ctx": num_ctx,
             "context_overflow": context_overflow,
             "extra_schema_pass": extra_schema_pass,
-            "tool_calls_total": tool_calls_total,
-            "tool_calls_ok": tool_calls_ok,
             "schema_valid": False,
             "attempts": max_retries + 1,
         },

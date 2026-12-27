@@ -18,6 +18,8 @@ from .sandbox import (
     SandboxViolation,
     is_secret_path,
     project_cache_key,
+    redact_secret_text,
+    sha256_short,
     resolve_safe_read_path,
     resolve_safe_write_path,
     sanitize_untrusted_text,
@@ -284,23 +286,27 @@ class ToolDispatcher:
         start = max(1, int(args.get("start_line", 1)))
         end = min(start + 199, int(args.get("end_line", start + 119)))
         cache_key = (rel, start, end)
-        if cache_key in self._read_cache:
-            return f"[CACHED_SAME_TASK source={rel} lines={start}-{end}; already provided earlier]"
-        raw_text = target.read_text(encoding="utf-8", errors="replace")
+        data = target.read_bytes()
+        digest = sha256_short(data, 32)
+        raw_text = data.decode("utf-8", errors="replace")
         if target.suffix.lower() == ".md" and is_private_markdown(raw_text, rel):
             raise SandboxViolation(f"Private/gizli markdown note blocked: {rel}")
+        if self._read_cache.get(cache_key) == digest:
+            return f"[CACHED_SAME_TASK source={rel} lines={start}-{end}; already provided earlier]"
         lines = raw_text.splitlines()
         actual_end = min(end, len(lines))
-        snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(start, actual_end + 1))
-        truncated = actual_end < len(lines)
+        snippet = "\n".join(f"{i}: {redact_secret_text(lines[i - 1])}" for i in range(start, actual_end + 1))
         if len(snippet) > self.max_tool_chars:
-            snippet = snippet[: self.max_tool_chars]
-            truncated = True
-        if truncated:
+            # A partial line is useful context, but cannot attest to the unseen suffix.
+            snippet = snippet[:self.max_tool_chars]
+            actual_end = start - 1 + snippet.count("\n")
+            snippet += f"\n[TRUNCATED: line {actual_end + 1} incomplete, {len(lines)} total]"
+        elif actual_end < len(lines):
             snippet += f"\n[TRUNCATED: showing lines {start}-{actual_end} of {len(lines)} total]"
         res = sanitize_untrusted_text(snippet, rel)
-        self._read_cache[cache_key] = res
-        self.record_observed(rel, start, actual_end)
+        self._read_cache[cache_key] = digest
+        if actual_end >= start:
+            self.record_observed(rel, start, actual_end)
         return res
 
     def _tool_search_code(self, args: dict[str, Any]) -> str:
@@ -316,7 +322,7 @@ class ToolDispatcher:
                     continue
                 for idx, line in enumerate(raw_text.splitlines(), 1):
                     if pat.search(line):
-                        hits.append(f"{rel}:{idx}: {line[:180]}")
+                        hits.append(f"{rel}:{idx}: {redact_secret_text(line, 180)}")
                         if len(hits) >= max_hits:
                             truncated = True
                             break
@@ -428,7 +434,8 @@ class ToolDispatcher:
             hit_path = h.get("file") or h.get("path")
             if hit_path:
                 self.record_observed(str(hit_path), int(h.get("start_line") or 1), int(h.get("end_line") or 1))
-        return sanitize_untrusted_text(json.dumps(res, ensure_ascii=False), "memory_index")
+        payload = {k: v for k, v in res.items() if k != "sync"}
+        return sanitize_untrusted_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), "memory_index")
 
     def write_report(self, filename: str, payload: dict[str, Any]) -> Path:
         """Write a structured JSON report only inside the designated reports_dir."""

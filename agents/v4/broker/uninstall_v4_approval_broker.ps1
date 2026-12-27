@@ -1,4 +1,4 @@
-﻿#requires -RunAsAdministrator
+#requires -RunAsAdministrator
 <#
 .SYNOPSIS
   Cleanly stop and remove V4ApprovalBroker Windows Service and its ACL-protected directories.

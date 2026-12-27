@@ -1,6 +1,6 @@
 ---
 name: deep-research
-description: "Birden fazla kaynağı, teknik makaleyi, PDF datasheet'i veya açık kaynak repoyu DOI/birincil doküman üzerinden karşılaştırıp kaynak zinciriyle araştırmak için kullan."
+description: "Çok kaynaklı araştırma. Makale, DOI, datasheet veya açık kaynak repo karşılaştırması ve birincil kaynak doğrulama."
 ---
 
 # Kaynaklı araştırma

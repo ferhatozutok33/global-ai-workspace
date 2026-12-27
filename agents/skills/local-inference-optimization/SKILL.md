@@ -1,6 +1,6 @@
 ---
 name: local-inference-optimization
-description: "Yeni lokal model, Ollama/backend veya donanım değişikliğinde ya da performans düşüşünde kontrollü benchmark yapmak için kullan."
+description: "Lokal model, Ollama backend veya donanım değişimi ve inference yavaşlamasında kontrollü benchmark."
 ---
 
 # Lokal Inference Optimizasyonu (V4)

@@ -1,6 +1,6 @@
 ---
 name: testing-and-validation
-description: "Pytest, birim testi, lint, build, regresyon, sayısal/mühendislik hesabı, simülasyon veya belge kabul ölçütlerini çalıştırıp taze kanıtlarla doğrulamak için kullan."
+description: "Pytest, birim testi, lint, build, regresyon, mühendislik hesabı, simülasyon ve belge kabul kontrolleri."
 ---
 
 # Test ve doğrulama

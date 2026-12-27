@@ -105,6 +105,7 @@ class TelemetryStore:
 
     def record(self, event: dict[str, Any]) -> dict[str, Any]:
         clean = _redact_text(event)
+        metrics = clean.get("worker_metrics") or {}
         entry = {
             "ts": float(clean.get("ts") or time.time()),
             "anon_task_id": clean.get("anon_task_id") or _anonymize_id(str(clean.get("task_id", time.time_ns()))),
@@ -133,7 +134,11 @@ class TelemetryStore:
             "rework_count": int(clean.get("rework_count", 0)),
             "ram_avail_mb": clean.get("ram_avail_mb"),
             "vram_free_mb": clean.get("vram_free_mb"),
-            "model_calls": int(clean.get("model_calls", 0)),
+            "model_calls": int(metrics.get("model_calls", clean.get("model_calls", 0))),
+            "counted_calls": "model_calls" in metrics,
+            **{k: int(metrics.get(k, 0)) for k in (
+                "retry_count", "schema_calls", "repeated_tool_calls", "tool_calls_total", "measured_calls"
+            )},
             "unused_or_rejected": bool(clean.get("unused_or_rejected", False)),
             "reward": clean.get("reward"),
             "skill_version": clean.get("skill_version") or "UNKNOWN",
@@ -153,6 +158,35 @@ class TelemetryStore:
             if line:
                 rows.append(json.loads(line))
         return rows
+
+
+def task_efficiency(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Separate instrumented worker attempts from legacy estimates and zero-call guards."""
+    counted = [r for r in records if r.get("counted_calls") is True]
+    active = [r for r in counted if r["model_calls"] > 0]
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in active:
+        groups.setdefault(row["anon_project_id"], []).append(row)
+
+    def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        measured = [r for r in rows if r.get("measured_calls") == r["model_calls"]
+                    and isinstance(r.get("context_tokens"), int) and isinstance(r.get("output_tokens"), int)]
+        verified = sum(r["verification_status"] == "VERIFIED" for r in measured)
+        tokens = sum(r["context_tokens"] + r["output_tokens"] for r in measured)
+        return {
+            "tasks": len(rows), "fully_metered": len(measured), "verified_metered": verified,
+            "metered_tokens": tokens if measured else None,
+            "tokens_per_verified_result": round(tokens / verified, 1) if verified else None,
+            **{k: sum(r.get(k, 0) for r in rows) for k in (
+                "model_calls", "schema_calls", "retry_count", "tool_calls_total", "repeated_tool_calls"
+            )},
+        }
+
+    return {
+        "uncounted_rows": len(records) - len(counted), "zero_call_rows": len(counted) - len(active),
+        "overall": summary(active),
+        "by_project": {key: summary(rows) for key, rows in groups.items()},
+    }
 
 
 class QwenLearningStore:
@@ -267,7 +301,7 @@ def evaluate_routing_offline(records: list[dict[str, Any]]) -> dict[str, Any]:
         esc = sum(1 for r in matched if r.get("escalated"))
         unnec_esc = sum(1 for r in matched if r.get("escalated") and r.get("verification_status") == "VERIFIED" and r.get("rework_count", 0) == 0 and "overflow" not in str(r.get("escalation_reason", "")))
         lats = [float(r["elapsed_sec"]) for r in matched if isinstance(r.get("elapsed_sec"), (int, float))]
-        calls = [int(r.get("model_calls", 0)) for r in matched]
+        calls = [int(r["model_calls"]) for r in matched if r.get("counted_calls")]
         rework = sum(int(r.get("rework_count", 0)) for r in matched)
         fp = sum(int(r.get("false_positive", 0)) for r in matched)
         tot_lat = sum(lats)
@@ -280,7 +314,7 @@ def evaluate_routing_offline(records: list[dict[str, Any]]) -> dict[str, Any]:
             "unnecessary_escalations": unnec_esc,
             "rework_total": rework,
             "avg_latency_sec": round(sum(lats) / len(lats), 3) if lats else None,
-            "avg_model_calls": round(sum(calls) / n, 2),
+            "avg_model_calls": round(sum(calls) / len(calls), 2) if calls else None,
             "useful_work_per_compute_sec": round(useful / max(0.001, tot_lat), 4) if lats else None,
             "real_tokens_observed": sum(int(r.get("context_tokens") or 0) + int(r.get("output_tokens") or 0) for r in matched) or None,
         }
@@ -359,7 +393,7 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
     fn_total = sum(int(r.get("false_negative", 0)) for r in records)
     user_corr = sum(1 for r in records if r.get("user_correction"))
     unused_rej = sum(1 for r in records if r.get("unused_or_rejected"))
-    tot_calls = sum(int(r.get("model_calls", 0)) for r in records)
+    counted_calls = [int(r["model_calls"]) for r in records if r.get("counted_calls")]
 
     # Profile ranking
     sorted_profs = sorted(
@@ -445,7 +479,8 @@ def generate_weekly_report(v4_root: Path) -> dict[str, Any]:
         "escalation_reasons": esc_reasons,
         "avg_latency_sec": round(sum(lats) / len(lats), 3) if lats else None,
         "median_latency_sec": round(statistics.median(lats), 3) if lats else None,
-        "total_model_calls": tot_calls,
+        "total_model_calls": sum(counted_calls) if counted_calls else None,
+        "task_efficiency": task_efficiency(records),
         "measurable_context_tokens": sum(ctx_toks) if ctx_toks else None,
         "measurable_output_tokens": sum(out_toks) if out_toks else None,
         "task_level_breakdown": {

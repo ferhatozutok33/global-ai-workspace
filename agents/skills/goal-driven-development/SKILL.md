@@ -1,6 +1,6 @@
 ---
 name: goal-driven-development
-description: "Yalnız ölçülebilir hedefe kadar çok adımlı iteratif geliştirme ve checkpoint/rollback gerektiğinde kullan ('Goal mode aç', 'Deep Goal Mode'). Basit işlerde tetikleme."
+description: "Goal Mode / Deep Goal Mode. Yalnız ölçülebilir hedef, iteratif geliştirme ve checkpoint/rollback için."
 ---
 
 # Goal-Driven Development Loop

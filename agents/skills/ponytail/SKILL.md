@@ -1,6 +1,6 @@
 ---
 name: ponytail
-description: "Kod yazma, düzeltme, refactoring, bağımlılık seçimi ve gereksiz karmaşıklığı (bloat, boilerplate, abstraction) önleme görevlerinde en küçük tam çözümü uygulamak için kullan. Varsayılan: FULL; isteğe bağlı: LITE, ULTRA, off."
+description: "Kod yazma, bug fix, refactoring ve bağımlılık seçiminde en küçük tam çözüm. FULL (varsayılan), LITE, ULTRA, off."
 argument-hint: "[lite|full|ultra|off]"
 license: MIT
 ---

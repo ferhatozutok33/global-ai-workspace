@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .ripwire_cache import CallerCache
+
 VALID_DELIVERY_STATUSES = frozenset({"PASS", "FAIL", "BLOCKED", "UNVERIFIED"})
 
 COORDINATION_FAILURE_CODES = frozenset({
@@ -253,6 +255,7 @@ def select_diff_scoped_tests(
     base_ref: str = "HEAD",
     changed_files: list[str] | None = None,
     ripwire_bin: str | Path | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Select the minimal set of pytest test files affected by changed files using ripwire + AST fallback."""
     t0 = time.monotonic()
@@ -281,7 +284,10 @@ def select_diff_scoped_tests(
 
     rw = _resolve_ripwire_bin(ripwire_bin)
     ripwire_used = False
+    cache = None
 
+    # Keep one snapshot per successful read, local to this selection.
+    test_text: dict[str, str] = {}
     for rel in changed:
         if rel in all_tests_set:
             _add(rel, "directly_modified_test")
@@ -294,6 +300,14 @@ def select_diff_scoped_tests(
         # 1. Try ripwire --callers on top public Python symbols (fast native graph lookup)
         if rw is not None and rel.endswith(".py") and abs_f.is_file():
             for sym in _extract_top_python_symbols(abs_f, limit=5):
+                if use_cache and cache is None:
+                    cache = CallerCache(root, rw)
+                if cache is not None and sym in cache.rows:
+                    cache.hits += 1
+                    ripwire_used = True
+                    for path in cache.rows[sym]:
+                        _add(path, f"ripwire_caller:{sym}")
+                    continue
                 try:
                     proc = subprocess.run(
                         [str(rw), str(root), f"--callers={sym}", "--format=lines"],
@@ -304,10 +318,15 @@ def select_diff_scoped_tests(
                     )
                     if proc.returncode == 0:
                         ripwire_used = True
+                        paths = []
                         for line in proc.stdout.splitlines():
                             m = _RIPWIRE_TEST_LINE_RE.match(line.strip())
                             if m:
+                                paths.append(m.group(1))
                                 _add(m.group(1), f"ripwire_caller:{sym}")
+                        if cache is not None and cache.key is not None:
+                            cache.rows[sym] = paths
+                            cache.dirty = True
                 except (OSError, subprocess.SubprocessError):
                     break
 
@@ -316,12 +335,24 @@ def select_diff_scoped_tests(
             mod_pat = re.compile(rf"\b{re.escape(mod_stem)}\b")
             for t_rel in all_tests:
                 try:
-                    txt = (root / t_rel).read_text(encoding="utf-8", errors="replace")
+                    if t_rel not in test_text:
+                        test_text[t_rel] = (root / t_rel).read_text(encoding="utf-8", errors="replace")
+                    txt = test_text[t_rel]
                 except OSError:
                     continue
-                if mod_pat.search(txt):
-                    _add(t_rel, f"static_ref:{mod_stem}")
+                # Check the original word boundaries only at literal candidates.
+                pos = txt.find(mod_stem)
+                while pos >= 0:
+                    if mod_pat.match(txt, pos):
+                        _add(t_rel, f"static_ref:{mod_stem}")
+                        break
+                    pos = txt.find(mod_stem, pos + 1)
 
+    if cache is not None and not cache.finish():
+        return select_diff_scoped_tests(
+            root, base_ref=base_ref, changed_files=changed_files,
+            ripwire_bin=ripwire_bin, use_cache=False,
+        )
     if selected:
         method = "ripwire+static" if ripwire_used else "static_fallback"
     fallback_full = bool(changed) and not selected

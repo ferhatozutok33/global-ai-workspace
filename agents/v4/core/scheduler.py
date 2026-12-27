@@ -42,13 +42,28 @@ def _git_head(root: Path) -> str:
 
 def _project_tree_digest(root: Path) -> str:
     h = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        if p.is_file() and not any(part in SKIP_DIRS for part in p.relative_to(root).parts):
-            try:
-                st = p.stat()
-                h.update(f"{p.relative_to(root).as_posix()}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8"))
-            except OSError:
-                continue
+    pending = [root]
+    files = []
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name in SKIP_DIRS:
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if not hasattr(entry, "is_junction") or not entry.is_junction():
+                                pending.append(folder / entry.name)
+                        elif entry.is_file():
+                            files.append((folder / entry.name, entry.stat()))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    # Preserve the original global Path ordering, including on Windows.
+    for p, st in sorted(files, key=lambda item: item[0]):
+        h.update(f"{p.relative_to(root).as_posix()}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8"))
     return h.hexdigest()[:16]
 
 
@@ -359,7 +374,7 @@ def run_autonomous_cycle(
                 "tool_calling_ok": met.get("tool_calls_ok", 0) > 0 if met.get("tool_calls_total", 0) > 0 else None,
                 "structured_output_ok": met.get("schema_valid"),
                 "verification_status": "UNVERIFIED",
-                "model_calls": 1,
+                "worker_metrics": met,
             })
 
     if cfg["provider"].get("unload_on_autonomous_pause", True):
